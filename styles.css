@@ -155,6 +155,11 @@ h2 {
   font-size: 0.85rem;
 }
 
+/* Signed out: nothing to show, so don't leave a gap. */
+.account:not(:has(> :not(.hidden))) {
+  display: none;
+}
+
 .user-display {
   font-weight: 600;
   color: var(--text);
@@ -242,6 +247,10 @@ h2 {
 .status:empty {
   min-height: 0;
   margin: 0;
+}
+
+.link-box {
+  margin-top: 0.4rem;
 }
 
 .status.error {
@@ -555,6 +564,111 @@ select.select-input:focus-visible {
 .goal-meta {
   font-size: 0.78rem;
   opacity: 0.75;
+}
+
+.source-hint {
+  margin: 0.85rem 0 0;
+}
+
+.source-hint .btn-link {
+  padding: 0;
+}
+
+.search-results .section-title {
+  margin: 1rem 0 0.4rem;
+}
+
+.result-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.5rem 0.6rem;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.result-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.result-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.result-item:disabled {
+  opacity: 0.5;
+}
+
+.picker-tools {
+  display: flex;
+  gap: 1rem;
+  margin-bottom: 0.25rem;
+}
+
+.picker-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.3rem;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.picker-item:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.picker-item input {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.picker-art {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.picker-more {
+  margin-top: 0.6rem;
+}
+
+.picker-more summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.3rem;
+}
+
+/* Long discographies: keep the load button in reach. */
+.picker-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 0;
+  background: var(--surface-2);
+}
+
+.ready-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-top: 1rem;
 }
 
 /* ---------- Home: lists ---------- */
@@ -873,15 +987,13 @@ select.select-input:focus-visible {
   cursor: pointer;
 }
 
-.preview-btn:hover {
-  color: var(--accent);
+.preview-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
-.spotify-embed {
-  display: block;
-  width: 100%;
-  border: 0;
-  border-radius: 12px;
+.preview-btn:hover:not(:disabled) {
+  color: var(--accent);
 }
 
 .compare-controls {

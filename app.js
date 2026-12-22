@@ -4,6 +4,8 @@
 
 const { Ranker, createSession, estimateComparisons } = window.SongRanker;
 
+const Catalog = window.SongCatalog;
+
 const REDIRECT_PATH = "callback.html";
 const AUTH_SCOPES = ["playlist-read-private", "playlist-read-collaborative"].join(" ");
 
@@ -22,8 +24,11 @@ const SS_TOKEN = "song_ranker_access_token";
 const SS_EXPIRES = "song_ranker_token_expires_at";
 const SS_REFRESH = "song_ranker_refresh_token";
 
-/** Curated quick-start artists: { id, label }. */
-const RANK_PRESETS = [{ id: "5K4W6rqBFWDnAN6FQUkS6x", label: "Kanye West" }];
+/** What was typed before leaving for Spotify sign-in, so it can be picked up afterwards. */
+const SS_PENDING_INPUT = "song_ranker_pending_input";
+
+/** Curated quick-start artists: { id (Apple Music artist id), label }. */
+const RANK_PRESETS = [{ id: 2715720, label: "Kanye West" }];
 
 const isLocalDev =
   location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
@@ -207,6 +212,7 @@ async function startLogin() {
   }
   const { verifier, challenge } = await generatePkce();
   sessionStorage.setItem(SS_VERIFIER, verifier);
+  sessionStorage.setItem(SS_PENDING_INPUT, $("source-input").value.trim());
   const auth = new URL("https://accounts.spotify.com/authorize");
   auth.searchParams.set("client_id", clientId);
   auth.searchParams.set("response_type", "code");
@@ -265,11 +271,8 @@ function signOutSpotify() {
 
 async function updateAuthUi() {
   const signedIn = hasSpotifySession();
-  $("btn-login").classList.toggle("hidden", signedIn);
+  $("spotify-signin-hint").classList.toggle("hidden", signedIn);
   $("btn-logout-spotify").classList.toggle("hidden", !signedIn);
-  $("signin-card").classList.toggle("hidden", signedIn);
-  $("new-section").classList.toggle("hidden", !signedIn && !readyLoad);
-  updateLoadButtonState();
   const userEl = $("user-display");
   if (!signedIn) {
     userEl.classList.add("hidden");
@@ -381,7 +384,7 @@ async function api(pathOrUrl) {
       const detail = spotifyErrorDetail(body) || `${res.status} ${res.statusText}`;
       if (res.status === 403) {
         throw new Error(
-          `Spotify refused the request (${detail}). If this is a new device or account, it may need to be added to the app’s user list in the Spotify developer dashboard.`
+          `Spotify refused the request (${detail}). Either this Spotify account isn’t on the app’s user list in the Spotify developer dashboard, or it’s a playlist you don’t own. For someone else’s playlist, copy its songs into one of your own and use that link.`
         );
       }
       if (res.status === 404) throw new Error("Spotify couldn’t find that. Check the link and try again.");
@@ -412,6 +415,7 @@ function makeTrack(t, album) {
     artists: (t.artists || []).map((a) => a.name).join(", "),
     album: album?.name || "",
     image: pickImage(album?.images),
+    ms: t.duration_ms || 0,
     url: t.external_urls?.spotify || `https://open.spotify.com/track/${t.id}`,
   };
 }
@@ -431,18 +435,24 @@ function normalizeTitle(name) {
     .trim();
 }
 
-/** Drops repeat IDs and repeat releases of the same song; the first one seen wins. */
+/**
+ * Drops repeat IDs and repeat releases of the same song; the first one seen wins.
+ * Same title plus any shared artist counts as the same song, because editions of a joint
+ * album can credit the artists in a different order.
+ */
 function dedupeSongs(tracks) {
   const seenIds = new Set();
-  const seenSongs = new Set();
+  /** normalized title → artist-name sets already kept */
+  const seenSongs = new Map();
   const out = [];
   for (const t of tracks) {
     if (!t?.id || seenIds.has(t.id)) continue;
     seenIds.add(t.id);
-    const mainArtist = (t.artists || "").split(",")[0].trim().toLowerCase();
-    const key = `${normalizeTitle(t.name)}|${mainArtist}`;
-    if (seenSongs.has(key)) continue;
-    seenSongs.add(key);
+    const title = normalizeTitle(t.name);
+    const artists = (t.artists || "").toLowerCase().split(/,| & /).map((a) => a.trim());
+    const kept = seenSongs.get(title) || [];
+    if (kept.some((names) => artists.some((a) => names.has(a)))) continue;
+    seenSongs.set(title, [...kept, new Set(artists)]);
     out.push(t);
   }
   return out;
@@ -471,6 +481,9 @@ async function fetchPlaylist(playlistId, onProgress) {
     }
     onProgress?.(`Loading playlist… ${out.length} songs`);
   });
+  if (!out.length) {
+    throw new Error("Spotify didn’t share any songs from this playlist. If it isn’t yours, copy its songs into one of your own and use that link.");
+  }
   return { tracks: dedupeSongs(out), label: meta.name || "Playlist", image: pickImage(meta.images) };
 }
 
@@ -727,41 +740,45 @@ function renderSavedRankingsList() {
 let readyLoad = null;
 let loadInFlight = false;
 
+/** Which step of "New ranking" is showing: load-form, album-picker or ready-card. */
+function showNewStep(step) {
+  for (const id of ["load-form", "album-picker", "ready-card"]) $(id).classList.toggle("hidden", id !== step);
+}
+
+function isLink(text) {
+  return /^(https?:\/\/|spotify:)|\b(spotify|apple)\.com\//i.test(text);
+}
+
 function updateLoadButtonState() {
-  const hasUrl = ($("spotify-url").value || "").trim().length > 0;
-  $("btn-load").disabled = loadInFlight || !hasSpotifySession() || !hasUrl;
-  document.querySelectorAll(".btn-preset").forEach((b) => {
-    b.disabled = loadInFlight || !hasSpotifySession();
+  const text = $("source-input").value.trim();
+  const btn = $("btn-load");
+  btn.textContent = isLink(text) ? "Load" : "Search";
+  btn.disabled = loadInFlight || !text;
+  $("btn-picker-load").disabled = loadInFlight || !pickedAlbumIds().length;
+  document.querySelectorAll(".btn-preset, .result-item").forEach((b) => {
+    b.disabled = loadInFlight;
   });
 }
 
-async function loadSource(kind, id) {
-  const status = $("load-status");
+/** Runs one loading task at a time with status and errors shown in `statusEl`. */
+async function runTask(message, task, statusEl = $("load-status")) {
+  if (loadInFlight) return;
   clearCountdown();
-  setStatus(status, "Loading…");
+  setStatus(statusEl, message);
   loadInFlight = true;
   updateLoadButtonState();
-  const includeSingles = $("include-singles").checked;
-  const onProgress = (msg) => setStatus(status, msg);
   try {
-    let loaded;
-    if (kind === "playlist") loaded = await fetchPlaylist(id, onProgress);
-    else if (kind === "album") loaded = await fetchAlbum(id);
-    else if (kind === "artist") loaded = await fetchArtist(id, includeSingles, onProgress);
-    else if (kind === "track") throw new Error("That’s a single song. Paste a playlist, album or artist link instead.");
-    else throw new Error("Unsupported link type.");
-    if (loaded.tracks.length < 2) throw new Error("Need at least two songs to rank.");
-    setStatus(status, "");
-    showReady(loaded);
+    await task((msg) => setStatus(statusEl, msg));
+    setStatus(statusEl, "");
   } catch (e) {
     if (e?.code === "SPOTIFY_429") {
       showCountdown(
         e.retryAfterSeconds,
-        "Spotify is rate limiting this app. Try again in {s}s. Albums and playlists need far fewer requests than whole artists.",
+        "Spotify is rate limiting this app. Try again in {s}s, or search for the artist or album instead.",
         "You can try loading again now."
       );
     } else {
-      setStatus(status, e.message || String(e), true);
+      setStatus(statusEl, e.message || String(e), true);
     }
   } finally {
     loadInFlight = false;
@@ -769,19 +786,252 @@ async function loadSource(kind, id) {
   }
 }
 
+/** Loads a song list and moves on to the "how far do you want to go?" step. */
+function runLoad(message, load, statusEl) {
+  return runTask(
+    message,
+    async (onProgress) => {
+      const loaded = await load(onProgress);
+      if (loaded.tracks.length < 2) throw new Error("Need at least two songs to rank.");
+      showReady(loaded);
+    },
+    statusEl
+  );
+}
+
+/** Handles the one search box: a Spotify link, an Apple Music link, or plain search text. */
+function submitSource() {
+  const text = $("source-input").value.trim();
+  const status = $("load-status");
+  $("search-results").replaceChildren();
+  clearCountdown();
+  const spotify = parseSpotifyInput(text);
+  if (spotify) {
+    if (spotify.type === "track") {
+      setStatus(status, "That’s a single song. Paste a playlist, album or artist link instead.", true);
+    } else if (!hasSpotifySession()) {
+      setStatus(
+        status,
+        spotify.type === "playlist"
+          ? "Spotify only shares playlists with people who are signed in. Use the sign-in link above and this playlist will load when you’re back."
+          : `Sign in with Spotify to use this link, or just search for the ${spotify.type} by name. No account needed.`,
+        true
+      );
+    } else {
+      loadSpotify(spotify.type, spotify.id);
+    }
+    return;
+  }
+  const apple = Catalog.parseAppleLink(text);
+  if (apple?.type === "album") return void openAlbum(apple.id);
+  if (apple?.type === "artist") return void openArtist(apple.id);
+  if (apple?.type === "playlist") {
+    setStatus(status, "Apple Music playlists can’t be loaded. Search for an artist or album, or paste a Spotify playlist link.", true);
+    return;
+  }
+  if (isLink(text)) {
+    setStatus(status, "That link isn’t supported. Try a Spotify playlist, album or artist link, or search by name.", true);
+    return;
+  }
+  runTask("Searching…", async () => renderSearchResults(await Catalog.search(text)));
+}
+
+function loadSpotify(kind, id) {
+  return runLoad("Loading…", async (onProgress) => {
+    let loaded;
+    if (kind === "playlist") loaded = await fetchPlaylist(id, onProgress);
+    else if (kind === "album") loaded = await fetchAlbum(id);
+    else loaded = await fetchArtist(id, false, onProgress);
+    return { ...loaded, tracks: await useApplePreviews(loaded.tracks, onProgress) };
+  });
+}
+
+/**
+ * Swaps Spotify songs to their Apple ids and preview clips, keeping the title, art and
+ * link they came with. Apple's clips play without an account and can be hidden in blind
+ * mode; the ids also keep challenge links short. Songs Apple lacks are marked `noClip`.
+ */
+async function useApplePreviews(tracks, onProgress) {
+  const matches = await Catalog.matchSongs(tracks, FIRST_MATCHES, (done, total) => {
+    onProgress(`Finding previews… ${done} of ${total}`);
+  });
+  const used = new Set();
+  return tracks.map((t, i) => {
+    const m = matches[i];
+    if (m === undefined) return t; // looked up later, while ranking
+    // Two songs claiming the same Apple song means one is wrong, so only the first gets it.
+    if (!m || used.has(m.id)) return { ...t, noClip: true };
+    used.add(m.id);
+    return { ...t, id: m.id, preview: m.preview };
+  });
+}
+
+/** Songs matched before ranking starts; the rest are matched during it (see findPreviews). */
+const FIRST_MATCHES = 40;
+
+function renderSearchResults({ artists, albums }) {
+  const wrap = $("search-results");
+  wrap.replaceChildren();
+  if (!artists.length && !albums.length) throw new Error("Nothing found. Check the spelling, or try the album name.");
+  const group = (heading, items, build) => {
+    if (!items.length) return;
+    const h = document.createElement("h3");
+    h.className = "section-title";
+    h.textContent = heading;
+    wrap.appendChild(h);
+    for (const item of items) {
+      const { image, title, meta, onClick } = build(item);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "result-item";
+      if (image) b.appendChild(artNode(image, "saved-art"));
+      const text = document.createElement("span");
+      text.className = "session-text";
+      const t = document.createElement("span");
+      t.className = "session-title";
+      t.textContent = title;
+      const m = document.createElement("span");
+      m.className = "session-meta";
+      m.textContent = meta;
+      text.append(t, m);
+      b.appendChild(text);
+      b.addEventListener("click", onClick);
+      wrap.appendChild(b);
+    }
+  };
+  group("Artists", artists, (a) => ({ title: a.name, meta: a.genre, onClick: () => openArtist(a.id) }));
+  group("Albums", albums, (a) => ({
+    image: a.image,
+    title: a.name,
+    meta: [a.artist, a.year, plural(a.count, "song")].filter(Boolean).join(" · "),
+    onClick: () => openAlbum(a.id),
+  }));
+}
+
+function openAlbum(id) {
+  return runLoad("Loading…", async () => {
+    const { info, tracks } = await Catalog.albumSongs([id]);
+    return { tracks: dedupeSongs(tracks), label: info?.name || "Album", image: info?.image || null };
+  });
+}
+
+/* ---------- Album picker ---------- */
+
+/** The artist being picked from: { name, albums }. */
+let picker = null;
+
+function openArtist(id) {
+  return runTask("Finding albums…", async () => {
+    const found = await Catalog.artistAlbums(id);
+    if (!found.albums.length) throw new Error("No albums found for that artist.");
+    picker = found;
+    renderPicker();
+    showNewStep("album-picker");
+  });
+}
+
+function renderPicker() {
+  $("picker-title").textContent = picker.name;
+  setStatus($("picker-status"), "");
+  const list = $("picker-list");
+  list.replaceChildren();
+  const own = picker.albums.filter((a) => a.own && !a.short);
+  const singles = picker.albums.filter((a) => a.own && a.short);
+  const other = picker.albums.filter((a) => !a.own);
+  const row = (a, checked) => {
+    const label = document.createElement("label");
+    label.className = "picker-item";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = a.id;
+    box.checked = checked;
+    const text = document.createElement("span");
+    text.className = "session-text";
+    const t = document.createElement("span");
+    t.className = "session-title";
+    t.textContent = a.name;
+    const m = document.createElement("span");
+    m.className = "session-meta";
+    m.textContent = [a.own ? "" : a.artist, a.year, plural(a.count, "song")].filter(Boolean).join(" · ");
+    text.append(t, m);
+    label.append(box, artNode(a.image, "picker-art"), text);
+    return label;
+  };
+  list.append(...own.map((a) => row(a, true)));
+  const extra = (title, albums) => {
+    if (!albums.length) return;
+    const d = document.createElement("details");
+    d.className = "picker-more";
+    d.open = !own.length;
+    const s = document.createElement("summary");
+    s.textContent = `${title} (${albums.length})`;
+    d.append(s, ...albums.map((a) => row(a, false)));
+    list.appendChild(d);
+  };
+  extra("Singles & EPs", singles);
+  extra("Appears on", other);
+  updatePickerCount();
+}
+
+function pickedAlbumIds() {
+  return [...document.querySelectorAll("#picker-list input:checked")].map((b) => Number(b.value));
+}
+
+/** "Select all" covers the main albums; singles and appearances are opt-in one by one. */
+function setPickerChecks(on) {
+  const boxes = on ? "#picker-list > .picker-item input" : "#picker-list input";
+  document.querySelectorAll(boxes).forEach((b) => {
+    b.checked = on;
+  });
+  updatePickerCount();
+}
+
+function updatePickerCount() {
+  const ids = pickedAlbumIds();
+  $("btn-picker-load").textContent = ids.length ? `Load songs from ${plural(ids.length, "album")}` : "Pick at least one album";
+  updateLoadButtonState();
+}
+
+function loadPickedAlbums() {
+  const ids = pickedAlbumIds();
+  const picked = picker.albums.filter((a) => ids.includes(a.id));
+  return runLoad(
+    "Loading songs…",
+    async () => {
+      // Explicit versions first, so they win over clean copies of the same song.
+      const order = [...picked].sort((a, b) => a.clean - b.clean).map((a) => a.id);
+      const { tracks } = await Catalog.albumSongs(order);
+      const label = picked.length === 1 ? picked[0].name : picker.name;
+      return { tracks: dedupeSongs(tracks), label, image: picked[picked.length - 1].image };
+    },
+    $("picker-status")
+  );
+}
+
 function showReady(loaded) {
   readyLoad = loaded;
   const n = loaded.tracks.length;
-  $("new-section").classList.remove("hidden");
-  $("load-form").classList.add("hidden");
-  $("ready-card").classList.remove("hidden");
+  showNewStep("ready-card");
+  setStatus($("ready-status"), "");
+  $("ready-kicker").classList.toggle("hidden", !loaded.challenge);
+  // Blind mode leaves out songs known to have no preview clip.
+  const missing = loaded.tracks.filter((t) => t.noClip).length;
+  $("blind-option").classList.toggle("hidden", n - missing < 2);
+  $("blind-mode").checked = false;
+  $("blind-note").textContent = missing ? `, leaves out ${plural(missing, "song")} with no clip` : "";
   const art = $("ready-art");
   const src = loaded.image || loaded.tracks[0]?.image;
   art.classList.toggle("hidden", !src);
   if (src) art.src = src;
   $("ready-title").textContent = loaded.label;
-  $("ready-meta").textContent = `${plural(n, "song")} loaded${loaded.fromCache ? " (saved on this device)" : ""}. How far do you want to go?`;
+  $("ready-meta").textContent = `${plural(n, "song")} loaded. How far do you want to go?`;
+  renderGoals();
+}
 
+function renderGoals() {
+  const blind = $("blind-mode").checked;
+  const loaded = blind ? { ...readyLoad, tracks: readyLoad.tracks.filter((t) => !t.noClip) } : readyLoad;
+  const n = loaded.tracks.length;
   const wrap = $("goal-buttons");
   wrap.replaceChildren();
   const goals = [{ topN: null, title: `Rank all ${n}` }];
@@ -804,16 +1054,14 @@ function showReady(loaded) {
     m.className = "goal-meta";
     m.textContent = `about ${picks} picks · ~${Math.max(1, Math.round((picks * 4) / 60))} min`;
     b.append(t, m);
-    b.addEventListener("click", () => startNewSession(loaded, g.topN));
+    b.addEventListener("click", () => startNewSession(loaded, g.topN, blind));
     wrap.appendChild(b);
   }
 }
 
 function hideReady() {
   readyLoad = null;
-  $("ready-card").classList.add("hidden");
-  $("load-form").classList.remove("hidden");
-  $("new-section").classList.toggle("hidden", !hasSpotifySession());
+  showNewStep("load-form");
 }
 
 /* ------------------------------------------------------------------ */
@@ -824,7 +1072,7 @@ function hideReady() {
 let active = null;
 let saveTimer = null;
 
-function startNewSession(loaded, topN) {
+function startNewSession(loaded, topN, blind = false) {
   const state = createSession(
     loaded.tracks.map((t) => t.id),
     topN
@@ -836,13 +1084,16 @@ function startNewSession(loaded, topN) {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     tracks: loaded.tracks,
+    blind,
     state,
   };
   if (!setSessions([...getSessions(), session])) {
     setStatus($("load-status"), "Couldn’t save on this device (storage full or blocked). Progress won’t be kept.", true);
   }
   hideReady();
-  $("spotify-url").value = "";
+  $("source-input").value = "";
+  $("search-results").replaceChildren();
+  updateLoadButtonState();
   openSession(session);
 }
 
@@ -860,6 +1111,7 @@ function openSession(session) {
   $("compare-label").textContent = session.state.topN
     ? `${session.label} · top ${session.state.topN}`
     : session.label;
+  setStatus($("compare-status"), "");
   showView("compare");
   renderCompare();
 }
@@ -879,49 +1131,143 @@ function persistActive(immediate = false) {
   else saveTimer = setTimeout(write, 250);
 }
 
+/** In blind mode, songs with a clip are shown as just "Song A" / "Song B". */
+function isHidden(track) {
+  return !!active?.session.blind && !!track && !track.noClip;
+}
+
 function fillCard(side, track) {
-  $(`title-${side}`).textContent = track?.name || "Unknown song";
-  $(`meta-${side}`).textContent = [track?.artists, track?.album].filter(Boolean).join(" · ");
-  $(`card-${side}`).setAttribute("aria-label", `Choose ${track?.name || "this song"}`);
+  const hidden = isHidden(track);
+  const name = hidden ? `Song ${side === "left" ? "A" : "B"}` : track?.name || "Unknown song";
+  $(`title-${side}`).textContent = name;
+  $(`meta-${side}`).textContent = hidden
+    ? "Play the preview, then pick"
+    : [track?.artists, track?.album].filter(Boolean).join(" · ");
+  $(`card-${side}`).setAttribute("aria-label", `Choose ${name}`);
+  fillArt(side, hidden ? null : track);
+  fillPreviewButton(side, track);
+  $(`down-${side}`).setAttribute("aria-label", `Send ${name} to the bottom`);
+}
+
+function fillPreviewButton(side, track) {
+  const btn = $(`preview-${side}`);
+  btn.disabled = !track?.preview;
+  btn.textContent = track?.preview ? "▶ Preview" : track?.noClip ? "No preview" : "Finding preview…";
+}
+
+const needsPreview = (t) => !!t && !t.preview && !t.noClip;
+
+let findingPreviews = false;
+/** Ends the current wait early; set only while findPreviews is resting between songs. */
+let wakeFinder = null;
+
+/**
+ * Looks up missing clips while someone ranks: the pair on screen first, then the songs
+ * coming up. Paced to stay under Apple's request limit. Runs until nothing is missing.
+ */
+async function findPreviews() {
+  if (findingPreviews) {
+    const pair = active?.ranker.currentPair();
+    if (pair && [pair.left, pair.right].some((id) => needsPreview(active.byId.get(id)))) wakeFinder?.();
+    return;
+  }
+  findingPreviews = true;
+  const rest = (ms, wakeable) =>
+    new Promise((done) => {
+      const timer = setTimeout(finish, ms);
+      function finish() {
+        clearTimeout(timer);
+        wakeFinder = null;
+        done();
+      }
+      if (wakeable) wakeFinder = finish;
+    });
+  try {
+    while (active) {
+      const { byId, ranker, session } = active;
+      const pair = ranker.currentPair();
+      const onScreen = pair ? [pair.left, pair.right] : [];
+      const track = [...onScreen, ...session.state.order].map((id) => byId.get(id)).find(needsPreview);
+      if (!track) break;
+      let match;
+      try {
+        match = await Catalog.matchSong(track);
+      } catch {
+        await rest(10_000, false); // busy or offline
+        continue;
+      }
+      if (match) {
+        track.preview = match.preview;
+        track.appleId = match.id;
+      } else {
+        track.noClip = true;
+      }
+      if (active?.byId.get(track.id) === track) {
+        persistActive();
+        const now = active.ranker.currentPair();
+        for (const side of ["left", "right"]) if (now?.[side] === track.id) fillCard(side, track);
+      }
+      await rest(1_000, false);
+      const next = active?.ranker.currentPair();
+      const waiting = next && [next.left, next.right].some((id) => needsPreview(active.byId.get(id)));
+      if (!waiting) await rest(3_500, true);
+    }
+  } finally {
+    findingPreviews = false;
+  }
+}
+
+function fillArt(side, track) {
   const img = $(`art-${side}`);
   const src = track?.image && safeHref(track.image);
   img.classList.toggle("art-empty", !src);
   if (src) img.src = src;
   else img.removeAttribute("src");
-  const slot = $(`embed-${side}`);
-  slot.replaceChildren();
-  const btn = $(`preview-${side}`);
-  btn.textContent = "▶ Preview";
-  btn.setAttribute("aria-expanded", "false");
-  btn.classList.toggle("hidden", !/^[A-Za-z0-9]+$/.test(track?.id || ""));
-  $(`down-${side}`).setAttribute("aria-label", `Send ${track?.name || "this song"} to the bottom`);
+  // Challenge links leave out Spotify cover art to stay short; fetch it when the song comes up.
+  if (track && !src && Catalog.isSpotifyId(track.id) && !track.artTried) {
+    track.artTried = true;
+    Catalog.spotifyArt(track.id).then((url) => {
+      if (!url) return;
+      track.image = url;
+      const pair = active?.ranker.currentPair();
+      if (!pair || active.byId.get(pair[side]) !== track) return;
+      fillArt(side, track);
+      persistActive();
+    });
+  }
 }
+
+/** One shared player for preview clips, so two songs never play at once. */
+const previewAudio = new Audio();
+let previewSide = null;
+
+function stopPreview() {
+  previewAudio.pause();
+  if (previewSide) $(`preview-${previewSide}`).textContent = "▶ Preview";
+  previewSide = null;
+}
+previewAudio.addEventListener("ended", stopPreview);
 
 function togglePreview(side) {
   const pair = active?.ranker.currentPair();
-  if (!pair) return;
-  const track = active.byId.get(side === "left" ? pair.left : pair.right);
-  const slot = $(`embed-${side}`);
-  const btn = $(`preview-${side}`);
-  if (slot.firstChild) {
-    slot.replaceChildren();
-    btn.textContent = "▶ Preview";
-    btn.setAttribute("aria-expanded", "false");
-    return;
-  }
-  const iframe = document.createElement("iframe");
-  iframe.className = "spotify-embed";
-  iframe.title = `Spotify player: ${track.name}`;
-  iframe.height = "80";
-  iframe.allow = "autoplay; clipboard-write; encrypted-media";
-  iframe.src = `https://open.spotify.com/embed/track/${encodeURIComponent(track.id)}?utm_source=generator&theme=0`;
-  slot.appendChild(iframe);
-  btn.textContent = "Hide player";
-  btn.setAttribute("aria-expanded", "true");
+  const src = pair && safeHref(active.byId.get(pair[side])?.preview);
+  if (!src) return;
+  const wasPlaying = previewSide === side;
+  stopPreview();
+  if (wasPlaying) return;
+  previewSide = side;
+  $(`preview-${side}`).textContent = "❚❚ Stop";
+  previewAudio.src = src;
+  previewAudio.play().catch((e) => {
+    if (e.name === "AbortError") return; // another clip was started first
+    stopPreview();
+    setStatus($("compare-status"), "Couldn’t play that preview.", true);
+  });
 }
 
 function renderCompare() {
   if (!active) return;
+  stopPreview();
   const { ranker } = active;
   if (ranker.isDone()) {
     finishActive();
@@ -930,6 +1276,7 @@ function renderCompare() {
   const pair = ranker.currentPair();
   fillCard("left", active.byId.get(pair.left));
   fillCard("right", active.byId.get(pair.right));
+  findPreviews();
   const p = ranker.progress();
   const pct = p.total ? Math.min(100, (p.done / p.total) * 100) : 0;
   $("progress-fill").style.width = `${pct}%`;
@@ -942,8 +1289,10 @@ function renderCompare() {
 function choose(side) {
   if (!active || active.ranker.isDone()) return;
   const pair = active.ranker.currentPair();
-  active.ranker.choose(side === "left" ? pair.left : pair.right);
-  setStatus($("compare-status"), "");
+  const winner = active.byId.get(side === "left" ? pair.left : pair.right);
+  const loser = active.byId.get(side === "left" ? pair.right : pair.left);
+  active.ranker.choose(winner.id);
+  setStatus($("compare-status"), active.session.blind ? `You picked “${winner.name}” over “${loser.name}”.` : "");
   persistActive();
   pulse(side);
   renderCompare();
@@ -983,6 +1332,7 @@ function undoPick() {
 }
 
 function leaveCompare() {
+  stopPreview();
   persistActive(true);
   active = null;
   showView("home");
@@ -1010,12 +1360,20 @@ function finishActive() {
   };
   // Keep the full song list for top-N results so "Rank again" can start from everything.
   if (topN) entry.sourceTracks = session.tracks;
-  setSavedRankings([...getSavedRankings(), entry]);
-  setSessions(getSessions().filter((x) => x.id !== session.id));
+  const saved = setSavedRankings([...getSavedRankings(), entry]);
+  // If storage is full, keep the finished session so the picks aren't lost.
+  if (saved) setSessions(getSessions().filter((x) => x.id !== session.id));
+  else persistActive(true);
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
   active = null;
-  showResults(entry, `Saved to Finished lists.`);
+  showResults(
+    entry,
+    saved
+      ? "Saved to Finished lists."
+      : "This device’s storage is full, so this list isn’t in Finished lists. Export it, or delete an old list and reopen this one from Home.",
+    !saved
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -1030,7 +1388,7 @@ function openSavedRanking(id) {
   if (found?.tracks?.length) showResults(found, "");
 }
 
-function showResults(entry, statusText) {
+function showResults(entry, statusText, isError = false) {
   currentResult = entry;
   $("save-name").value = entry.name || "";
   const n = entry.tracks.length;
@@ -1042,7 +1400,7 @@ function showResults(entry, statusText) {
   ]
     .filter(Boolean)
     .join(" · ");
-  setStatus($("share-status"), statusText);
+  setStatus($("share-status"), statusText, isError);
   $("export-menu").open = false;
   renderRankedList(entry.tracks);
   showView("results");
@@ -1128,12 +1486,7 @@ async function copyShareLink() {
     setStatus(el, "This list is too long for a link. Use Export → Download web page instead.");
     return;
   }
-  try {
-    await navigator.clipboard.writeText(url);
-    setStatus(el, "Link copied. Anyone can open it, no Spotify needed.");
-  } catch {
-    setStatus(el, "Couldn’t copy. Try Export → Download web page.", true);
-  }
+  await copyLink(url, el, "Link copied. Anyone can open it, no account needed.");
 }
 
 async function downloadSharePage() {
@@ -1186,9 +1539,69 @@ function exportJson() {
   downloadTextFile(`song-ranking-${Date.now()}.json`, JSON.stringify(payload, null, 2), "application/json");
 }
 
+/** Every song that went into the finished list on screen, not just the top N. */
+function resultSongs() {
+  return (currentResult.sourceTracks || currentResult.tracks).map(({ downvoted, ...t }) => t);
+}
+
+/** Copies a link, or shows it in a box to copy by hand when the browser blocks the clipboard. */
+async function copyLink(url, statusEl, successText) {
+  try {
+    await navigator.clipboard.writeText(url);
+    setStatus(statusEl, successText);
+  } catch {
+    setStatus(statusEl, "Copy this link:");
+    const box = document.createElement("input");
+    box.type = "text";
+    box.readOnly = true;
+    box.className = "link-box";
+    box.value = url;
+    box.setAttribute("aria-label", "Link to copy");
+    statusEl.appendChild(box);
+    box.select();
+  }
+}
+
+/** Copies a link that lets anyone rank the same songs. The songs live in the link itself. */
+async function copyChallengeLink(title, tracks, statusEl) {
+  const code = await Catalog.encodeChallenge(title, tracks).catch(() => null);
+  if (!code) {
+    setStatus(statusEl, "This list can’t be turned into a challenge link.", true);
+    return;
+  }
+  const url = `${location.origin}${basePath()}#c=${code}`;
+  if (url.length > 48000) {
+    setStatus(statusEl, "This list is too long for a challenge link. Try fewer songs.", true);
+    return;
+  }
+  // Discord cuts messages off at 2,000 characters, which would break the link.
+  const warn = url.length > 1900 ? " It’s a long link, so some apps (like Discord) may cut it off. Email or iMessage should be fine." : "";
+  await copyLink(
+    url,
+    statusEl,
+    `Challenge link copied. Friends can rank these ${tracks.length} songs without an account.${warn}`
+  );
+}
+
+/** Opens a #c=… link. Returns true when the page was opened from one. */
+async function openChallengeLink() {
+  const m = location.hash.match(/^#c=([\w-]+)/);
+  if (!m) return false;
+  if (active) leaveCompare();
+  else showView("home");
+  hideReady();
+  await runLoad("Loading the challenge…", async () => {
+    const { title, tracks } = await Catalog.decodeChallenge(m[1]);
+    return { tracks, label: title, image: tracks[0]?.image, challenge: true };
+  });
+  // Keep the hash after a failure so reloading tries again.
+  if (readyLoad) history.replaceState({}, "", location.pathname);
+  return true;
+}
+
 function rankAgain() {
   if (!currentResult) return;
-  const tracks = (currentResult.sourceTracks || currentResult.tracks).map(({ downvoted, ...t }) => t);
+  const tracks = resultSongs();
   startNewSession(
     { tracks, label: currentResult.sourceLabel || currentResult.name, image: currentResult.image },
     currentResult.topN || null
@@ -1331,6 +1744,8 @@ function initKeyboard() {
     else if (k === "2" || e.key === "ArrowRight") choose("right");
     else if (k === "u") undoPick();
     else if (k === "s") skipPair();
+    else if (k === "q") togglePreview("left");
+    else if (k === "w") togglePreview("right");
     else return;
     e.preventDefault();
   });
@@ -1350,20 +1765,12 @@ function loadLocalConfig() {
 
 function wireUi() {
   $("btn-login").addEventListener("click", startLogin);
-  $("btn-login-hero").addEventListener("click", startLogin);
   $("btn-logout-spotify").addEventListener("click", signOutSpotify);
 
-  $("spotify-url").addEventListener("input", updateLoadButtonState);
-  $("spotify-url").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !$("btn-load").disabled) $("btn-load").click();
-  });
-  $("btn-load").addEventListener("click", () => {
-    const parsed = parseSpotifyInput($("spotify-url").value);
-    if (!parsed) {
-      setStatus($("load-status"), "That doesn’t look like a Spotify playlist, album or artist link.", true);
-      return;
-    }
-    loadSource(parsed.type, parsed.id);
+  $("source-input").addEventListener("input", updateLoadButtonState);
+  $("source-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!$("btn-load").disabled) submitSource();
   });
   const presetWrap = $("preset-buttons");
   for (const p of RANK_PRESETS) {
@@ -1371,10 +1778,23 @@ function wireUi() {
     b.type = "button";
     b.className = "btn-preset";
     b.textContent = p.label;
-    b.addEventListener("click", () => loadSource("artist", p.id));
+    b.addEventListener("click", () => openArtist(p.id));
     presetWrap.appendChild(b);
   }
   $("btn-ready-cancel").addEventListener("click", hideReady);
+  $("blind-mode").addEventListener("change", renderGoals);
+  $("btn-challenge").addEventListener("click", () => {
+    copyChallengeLink(readyLoad.label, readyLoad.tracks, $("ready-status"));
+  });
+  $("btn-challenge-result").addEventListener("click", () => {
+    copyChallengeLink(currentResult.sourceLabel || currentResult.name, resultSongs(), $("share-status"));
+  });
+  $("btn-pick-all").addEventListener("click", () => setPickerChecks(true));
+  $("btn-pick-none").addEventListener("click", () => setPickerChecks(false));
+  $("picker-list").addEventListener("change", updatePickerCount);
+  $("btn-picker-load").addEventListener("click", loadPickedAlbums);
+  $("btn-picker-cancel").addEventListener("click", () => showNewStep("load-form"));
+  window.addEventListener("hashchange", openChallengeLink);
 
   $("card-left").addEventListener("click", () => choose("left"));
   $("card-right").addEventListener("click", () => choose("right"));
@@ -1389,7 +1809,7 @@ function wireUi() {
   $("btn-back-home-results").addEventListener("click", () => showView("home"));
   $("btn-new").addEventListener("click", () => {
     showView("home");
-    $("spotify-url").focus();
+    $("source-input").focus();
   });
   $("btn-restart").addEventListener("click", rankAgain);
   $("save-name").addEventListener("change", renameCurrentResult);
@@ -1432,9 +1852,16 @@ async function init() {
       true
     );
   }
+  const pendingInput = sessionStorage.getItem(SS_PENDING_INPUT) || "";
+  sessionStorage.removeItem(SS_PENDING_INPUT);
   await handleAuthReturn();
   await getValidAccessToken();
-  await updateAuthUi();
+  updateAuthUi();
+  if (!(await openChallengeLink()) && pendingInput) {
+    $("source-input").value = pendingInput;
+    updateLoadButtonState();
+    if (hasSpotifySession()) submitSource();
+  }
   initCloudSync().catch((e) => console.warn(e));
 }
 

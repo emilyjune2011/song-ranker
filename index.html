@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=36" />
+  <link rel="stylesheet" href="styles.css?v=38" />
 </head>
 <body>
   <div class="app">
@@ -32,7 +32,6 @@
       </div>
       <div class="header-tools">
         <div id="account" class="account">
-          <button type="button" id="btn-login" class="btn primary btn-sm hidden">Sign in with Spotify</button>
           <span id="user-display" class="user-display hidden"></span>
           <button type="button" id="btn-logout-spotify" class="btn-link hidden">Sign out</button>
         </div>
@@ -50,12 +49,6 @@
 
     <!-- Home -->
     <main id="view-home">
-      <section id="signin-card" class="card card-hero hidden">
-        <h2>Sign in to load songs</h2>
-        <p class="hint">Song ranker reads playlists, albums and artists from Spotify. Your picks stay in this browser.</p>
-        <button type="button" id="btn-login-hero" class="btn primary">Sign in with Spotify</button>
-      </section>
-
       <section id="continue-section" class="section hidden" aria-labelledby="continue-heading">
         <h2 id="continue-heading" class="section-title">Pick up where you left off</h2>
         <ul id="session-list" class="session-list" role="list"></ul>
@@ -65,23 +58,40 @@
         <h2 id="new-heading">New ranking</h2>
 
         <div id="load-form">
-          <label class="field-label" for="spotify-url">Paste a Spotify playlist, album or artist link</label>
-          <div class="input-row">
-            <input id="spotify-url" type="url" inputmode="url" placeholder="https://open.spotify.com/…" autocomplete="off" />
-            <button type="button" id="btn-load" class="btn primary" disabled>Load</button>
-          </div>
+          <label class="field-label" for="source-input">Search for an artist or album</label>
+          <form id="source-form" class="input-row">
+            <input id="source-input" type="text" enterkeyhint="search" placeholder="Artist, album, or a Spotify playlist link" autocomplete="off" />
+            <button type="submit" id="btn-load" class="btn primary" disabled>Search</button>
+          </form>
           <div class="preset-row">
             <span class="preset-label">Or try</span>
             <div id="preset-buttons" class="preset-buttons" role="group" aria-label="Quick start presets"></div>
           </div>
-          <label class="check">
-            <input type="checkbox" id="include-singles" />
-            <span>For artists, include singles &amp; EPs <span class="muted">(more songs, slower to load)</span></span>
-          </label>
+          <p class="hint source-hint">
+            No account needed. To rank a Spotify playlist, paste its link above<span id="spotify-signin-hint"> and
+            <button type="button" id="btn-login" class="btn-link">sign in with Spotify</button></span>.
+          </p>
           <p id="load-status" class="status" role="status" aria-live="polite"></p>
+          <div id="search-results" class="search-results"></div>
+        </div>
+
+        <div id="album-picker" class="hidden">
+          <p id="picker-title" class="ready-title"></p>
+          <p class="hint">Pick the albums to rank. Songs that appear on more than one are only added once.</p>
+          <div class="picker-tools">
+            <button type="button" id="btn-pick-all" class="btn-link">Select all</button>
+            <button type="button" id="btn-pick-none" class="btn-link">Clear</button>
+          </div>
+          <div id="picker-list"></div>
+          <div class="picker-foot">
+            <button type="button" id="btn-picker-load" class="btn primary">Load songs</button>
+            <button type="button" id="btn-picker-cancel" class="btn-link">Back to search</button>
+          </div>
+          <p id="picker-status" class="status" role="status" aria-live="polite"></p>
         </div>
 
         <div id="ready-card" class="ready hidden">
+          <p id="ready-kicker" class="section-title hidden">You’ve been challenged</p>
           <div class="ready-head">
             <img id="ready-art" class="ready-art" alt="" />
             <div>
@@ -90,7 +100,15 @@
             </div>
           </div>
           <div id="goal-buttons" class="goal-buttons"></div>
-          <button type="button" id="btn-ready-cancel" class="btn-link">Choose something else</button>
+          <label id="blind-option" class="check">
+            <input type="checkbox" id="blind-mode" />
+            <span>Blind mode <span class="muted">(hide titles and art, judge by the preview clip<span id="blind-note"></span>)</span></span>
+          </label>
+          <div class="ready-foot">
+            <button type="button" id="btn-challenge" class="btn secondary btn-sm">Challenge a friend with these songs</button>
+            <button type="button" id="btn-ready-cancel" class="btn-link">Choose something else</button>
+          </div>
+          <p id="ready-status" class="status" role="status" aria-live="polite"></p>
         </div>
       </section>
 
@@ -145,10 +163,9 @@
             <span class="kbd song-key" aria-hidden="true">1</span>
           </button>
           <div class="card-actions">
-            <button type="button" class="preview-btn" id="preview-left" aria-expanded="false">▶ Preview</button>
+            <button type="button" class="preview-btn" id="preview-left">▶ Preview</button>
             <button type="button" class="downvote-btn" id="down-left" title="Not a fan: skip all further comparisons for this song (Shift+1)">👎 Send to bottom</button>
           </div>
-          <div class="embed-slot" id="embed-left"></div>
         </div>
         <div class="song-column" data-side="right">
           <button type="button" class="song-card" id="card-right">
@@ -160,10 +177,9 @@
             <span class="kbd song-key" aria-hidden="true">2</span>
           </button>
           <div class="card-actions">
-            <button type="button" class="preview-btn" id="preview-right" aria-expanded="false">▶ Preview</button>
+            <button type="button" class="preview-btn" id="preview-right">▶ Preview</button>
             <button type="button" class="downvote-btn" id="down-right" title="Not a fan: skip all further comparisons for this song (Shift+2)">👎 Send to bottom</button>
           </div>
-          <div class="embed-slot" id="embed-right"></div>
         </div>
       </div>
 
@@ -172,7 +188,7 @@
         <button type="button" id="btn-skip-pair" class="btn secondary btn-sm">Not sure, ask later <span class="kbd">S</span></button>
       </div>
       <p id="compare-status" class="status center" role="status" aria-live="polite"></p>
-      <p class="hint center">Saved after every pick.<span class="kbd-hint"> Use <span class="kbd">1</span>/<span class="kbd">2</span> or arrow keys to choose, <span class="kbd">⇧1</span>/<span class="kbd">⇧2</span> to send one to the bottom.</span></p>
+      <p class="hint center">Saved after every pick.<span class="kbd-hint"> Use <span class="kbd">1</span>/<span class="kbd">2</span> or arrow keys to choose, <span class="kbd">Q</span>/<span class="kbd">W</span> to preview, <span class="kbd">⇧1</span>/<span class="kbd">⇧2</span> to send one to the bottom.</span></p>
     </main>
 
     <!-- Results -->
@@ -197,6 +213,7 @@
             <button type="button" id="btn-share-download-page">Download web page</button>
           </div>
         </details>
+        <button type="button" id="btn-challenge-result" class="btn secondary btn-sm">Challenge a friend</button>
         <button type="button" id="btn-restart" class="btn secondary btn-sm">Rank again</button>
         <button type="button" id="btn-new" class="btn secondary btn-sm">New ranking</button>
       </div>
@@ -207,6 +224,7 @@
   </div>
   <script src="config.public.js?v=2"></script>
   <script src="ranker.js?v=2" defer></script>
-  <script src="app.js?v=51" defer></script>
+  <script src="catalog.js?v=3" defer></script>
+  <script src="app.js?v=54" defer></script>
 </body>
 </html>
