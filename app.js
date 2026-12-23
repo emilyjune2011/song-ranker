@@ -1489,19 +1489,74 @@ async function copyShareLink() {
   await copyLink(url, el, "Link copied. Anyone can open it, no account needed.");
 }
 
+/** Fetches a picture as a data: URL so a saved page works offline; null when unavailable. */
+async function imageAsData(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Saves the results as one self-contained page: the same list and styles as on screen. */
 async function downloadSharePage() {
   const el = $("share-status");
-  const payload = buildSharePayload();
-  if (!payload) return;
-  const inject = `<script type="application/json" id="sr-data">${JSON.stringify(payload).replace(/</g, "\\u003c")}<\/script>\n`;
+  if (!currentResult) return;
+  const result = currentResult;
+  const list = $("ranked-list").cloneNode(true);
+  const metaText = $("results-meta").textContent;
+  setStatus(el, "Building the page…");
   try {
-    const res = await fetch(new URL("viewer.html", location.href));
-    if (!res.ok) throw new Error("fetch");
-    const html = (await res.text()).replace("<head>", `<head>\n${inject}`);
-    downloadTextFile(`song-ranking-${Date.now()}.html`, html, "text/html;charset=utf-8");
-    setStatus(el, "Downloaded. The file works offline.");
-  } catch {
-    setStatus(el, "Couldn’t build the page. Open the app over http(s), not as a file.", true);
+    const res = await fetch(document.querySelector('link[href^="styles.css"]').href);
+    if (!res.ok) throw new Error("styles");
+    const css = await res.text();
+
+    // Albums share art, so fetch each picture once, at a size that suits the list.
+    const art = new Map();
+    for (const img of list.querySelectorAll("img[src]")) {
+      const small = img.src.replace(/\/\d+x\d+bb\./, "/120x120bb.");
+      if (!art.has(small)) art.set(small, imageAsData(small));
+      img.dataset.small = small;
+    }
+    for (const img of list.querySelectorAll("img[data-small]")) {
+      img.src = (await art.get(img.dataset.small)) || img.dataset.small;
+      delete img.dataset.small;
+      img.removeAttribute("loading");
+    }
+    const complete = ![...list.querySelectorAll("img[src]")].some((img) => !img.src.startsWith("data:"));
+
+    const page = document.implementation.createHTMLDocument(result.name || "Song ranking");
+    const root = page.documentElement;
+    root.lang = "en";
+    root.className = document.documentElement.className;
+    const add = (parent, tag, props) => parent.appendChild(Object.assign(page.createElement(tag), props));
+    page.head.prepend(page.createElement("meta"));
+    page.head.firstChild.setAttribute("charset", "UTF-8");
+    add(page.head, "meta", { name: "viewport", content: "width=device-width, initial-scale=1" });
+    for (const link of document.querySelectorAll('link[href*="fonts.googleapis.com/css"]')) {
+      add(page.head, "link", { rel: "stylesheet", href: link.href });
+    }
+    add(page.head, "style", { textContent: css });
+    const app = add(page.body, "div", { className: "app" });
+    const head = add(app, "header", { className: "results-head" });
+    add(head, "h1", { className: "saved-title", textContent: result.name || "Song ranking" });
+    add(head, "p", { className: "hint", textContent: metaText });
+    app.appendChild(page.importNode(list, true));
+    add(app, "p", { className: "hint center saved-foot", textContent: "Made with Song ranker" });
+
+    downloadTextFile(`song-ranking-${Date.now()}.html`, `<!DOCTYPE html>\n${root.outerHTML}`, "text/html;charset=utf-8");
+    setStatus(el, complete ? "Downloaded. The file works offline." : "Downloaded. Some pictures need an internet connection to show.");
+  } catch (e) {
+    console.warn(e);
+    setStatus(el, "Couldn’t build the page. Check your connection and try again.", true);
   }
 }
 
