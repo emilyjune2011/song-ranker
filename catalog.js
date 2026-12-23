@@ -3,17 +3,15 @@
  *
  * - Apple's iTunes Search API: search, discographies, album tracks, 30s previews.
  *   Roughly 20 requests a minute per visitor, so lookups are batched.
- * - Matching: finds the Apple version of a Spotify song, for its preview clip.
- * - Spotify oEmbed: cover art for one track at a time (songs Apple doesn't have).
+ * - Matching: finds a song from its written title and artist (pasted lists).
  * - Challenge links: a song list packed into the URL hash, so nothing is stored anywhere.
  */
 (function (global) {
   "use strict";
 
   const ITUNES = "https://itunes.apple.com";
-  /** Apple song ids are stored as "a<digits>"; Spotify ids are 22 base62 characters. */
+  /** Apple song ids are stored as "a<digits>". Anything else is a song known only by its text. */
   const APPLE_ID = /^a\d{1,15}$/;
-  const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
   const MAX_CHALLENGE_SONGS = 1000;
   const MAX_CHALLENGE_BYTES = 500_000;
 
@@ -139,7 +137,7 @@
     return out;
   }
 
-  /* ---------- Matching Spotify songs to Apple ---------- */
+  /* ---------- Matching written songs to Apple ---------- */
 
   /** Words that mark a different recording. A match must agree on these. */
   const VERSION_WORDS = /\b(remix|mix|live|acoustic|karaoke|instrumental|demo|sped|slowed|lullaby|tribute|cover|unplugged|a ?cappella|session|rendition|originally performed)\b/g;
@@ -183,18 +181,19 @@
     const version = versionOf(track.name);
     const artists = artistNames(track.artists);
     const whole = plain(track.artists);
+    const anyArtist = !artists.length; // a bare title: take Apple's top result
     let best = null;
     for (const r of results) {
       if (!isSong(r) || !r.previewUrl) continue;
       const theirTitle = plain(coreTitle(r.trackName)) || r.trackName;
       if (versionOf(r.trackName) !== version) continue;
       const theirs = artistNames(r.artistName);
-      if (plain(r.artistName) !== whole && !artists.some((a) => theirs.includes(a))) continue;
+      if (!anyArtist && plain(r.artistName) !== whole && !artists.some((a) => theirs.includes(a))) continue;
       const exact = theirTitle === title;
       if (!exact && !theirTitle.startsWith(`${title} `) && !title.startsWith(`${theirTitle} `)) continue;
       const gap = track.ms && r.trackTimeMillis ? Math.abs(track.ms - r.trackTimeMillis) / 1000 : 0;
       // A looser title is only believable when the length agrees.
-      if (!exact && (!track.ms || gap > 4)) continue;
+      if (!exact && (anyArtist || !track.ms || gap > 4)) continue;
       const score = (exact ? 0 : 20) + Math.min(gap, 60) + (r.trackExplicitness === "cleaned" ? 1 : 0);
       if (!best || score < best.score) best = { score, r };
     }
@@ -207,22 +206,27 @@
    * artist's full list and looks there.
    */
   async function matchSong(track) {
-    const artist = (track.artists || "").split(",")[0].trim();
+    // Without an album the text was typed by someone, so title and artist may be swapped.
+    const typed = !track.album;
+    const alt = track.alt || (typed && track.artists ? { name: track.artists, artists: track.name } : null);
+    const pick = (results) => pickMatch(track, results) || (alt && pickMatch(alt, results));
+    const artist = (typed ? track.artists || "" : track.artists.split(",")[0]).trim();
     const main = ARTIST_ALIASES[artist.toLowerCase()] || artist;
     const results = await itunes(
-      `/search?term=${encodeURIComponent(`${main} ${coreTitle(track.name)}`)}&entity=song&limit=25`
+      `/search?term=${encodeURIComponent(`${main} ${coreTitle(track.name)}`.trim())}&entity=song&limit=25`
     );
-    const hit = pickMatch(track, results);
-    const albumTitle = plain(coreTitle(track.album));
-    if (hit || !albumTitle) return hit;
-    const name = plain(main);
-    const artistId = results.find((r) => r.artistId && plain(r.artistName) === name)?.artistId;
+    const hit = pick(results);
+    if (hit || !artist) return hit;
+    const names = [plain(main), alt && plain(alt.artists)].filter(Boolean);
+    const artistId = results.find((r) => r.artistId && names.includes(plain(r.artistName)))?.artistId;
     if (!artistId) return null;
-    const albums = (await itunes(`/lookup?id=${artistId}&entity=album&limit=200`))
-      .filter((a) => a.collectionId && plain(a.collectionName).startsWith(albumTitle))
-      .slice(0, 4);
-    if (!albums.length) return null;
-    return pickMatch(track, await itunes(`/lookup?id=${albums.map((a) => a.collectionId).join(",")}&entity=song&limit=200`));
+    const albumTitle = plain(coreTitle(track.album));
+    const albums = (await itunes(`/lookup?id=${artistId}&entity=album&limit=200`)).filter((a) => a.collectionId);
+    const chosen = albumTitle
+      ? albums.filter((a) => plain(a.collectionName).startsWith(albumTitle)).slice(0, 4)
+      : albums.filter((a) => a.trackCount > 4 && a.collectionExplicitness !== "cleaned").slice(0, 40);
+    if (!chosen.length) return null;
+    return pick(await itunes(`/lookup?id=${chosen.map((a) => a.collectionId).join(",")}&entity=song&limit=200`));
   }
 
   /**
@@ -258,16 +262,6 @@
     if (m[1] === "playlist") return { type: "playlist" };
     const id = Number(m[2].replace(/^id/, ""));
     return id ? { type: m[1], id } : null;
-  }
-
-  /** Cover art for a Spotify track without signing in; null when unavailable. */
-  async function spotifyArt(trackId) {
-    try {
-      const res = await fetch(`https://open.spotify.com/oembed?url=https://open.spotify.com/track/${trackId}`);
-      return res.ok ? (await res.json()).thumbnail_url || null : null;
-    } catch {
-      return null;
-    }
   }
 
   /* ---------- Challenge links ---------- */
@@ -309,21 +303,21 @@
   /**
    * Packs a song list into a short string, or returns null when it can't be shared.
    * Apple songs are just ids (sorted, stored as differences), because the catalog can be
-   * looked up by anyone. Spotify songs with no Apple match carry their title, artist, length and album.
+   * looked up by anyone. Other songs carry their title, artist, length and album.
    */
   async function encodeChallenge(title, tracks) {
     const data = { v: 1, t: String(title || "").slice(0, 120) };
     if (tracks.length < 2 || tracks.length > MAX_CHALLENGE_SONGS) return null;
-    // `appleId` is set on Spotify songs that were matched after ranking had started.
+    // `appleId` is set on songs that were matched after ranking had started.
     const appleIdOf = (t) => (APPLE_ID.test(t.id) ? t.id : t.appleId);
     const apple = tracks.filter(appleIdOf);
-    const spotify = tracks.filter((t) => !appleIdOf(t) && SPOTIFY_ID.test(t.id));
-    if (apple.length + spotify.length !== tracks.length) return null;
+    const others = tracks.filter((t) => !appleIdOf(t));
     if (apple.length) {
       const ids = [...new Set(apple.map((t) => Number(appleIdOf(t).slice(1))))].sort((a, b) => a - b);
       data.a = ids.map((id, i) => (id - (i ? ids[i - 1] : 0)).toString(36)).join(".");
     }
-    if (spotify.length) data.s = spotify.map((t) => [t.id, t.name, t.artists, Math.round((t.ms || 0) / 1000), t.album || ""]);
+    // The first field held an id in early links; it is no longer read.
+    if (others.length) data.s = others.map((t) => [0, t.name, t.artists, Math.round((t.ms || 0) / 1000), t.album || ""]);
     const json = JSON.stringify(data);
     // The first character says how the rest is packed: z = deflated, j = plain.
     if (typeof CompressionStream === "undefined") return `j${toBase64Url(new TextEncoder().encode(json))}`;
@@ -354,15 +348,15 @@
     if (Array.isArray(data.s)) {
       const songs = data.s
         .slice(0, MAX_CHALLENGE_SONGS)
-        .filter((r) => Array.isArray(r) && SPOTIFY_ID.test(r[0]))
-        .map(([id, name, artists, secs, album]) => ({
-          id,
+        .filter((r) => Array.isArray(r) && r[1])
+        .map(([, name, artists, secs, album], i) => ({
+          id: `p${i}`,
           name: String(name || "Unknown song").slice(0, 300),
           artists: String(artists || "").slice(0, 300),
           album: String(album || "").slice(0, 300),
           image: null,
           ms: (Number(secs) || 0) * 1000,
-          url: `https://open.spotify.com/track/${id}`,
+          url: "",
         }));
       tracks.push(...songs);
     }
@@ -376,8 +370,6 @@
     matchSong,
     matchSongs,
     parseAppleLink,
-    spotifyArt,
-    isSpotifyId: (id) => SPOTIFY_ID.test(id || ""),
     encodeChallenge,
     decodeChallenge,
   };

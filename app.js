@@ -1,47 +1,34 @@
 /**
- * Song ranker: pairwise ranking (see ranker.js) + Spotify Web API (PKCE).
+ * Song ranker: pairwise ranking (see ranker.js) of songs from Apple's catalog (see catalog.js).
  */
 
 const { Ranker, createSession, estimateComparisons } = window.SongRanker;
 
 const Catalog = window.SongCatalog;
 
-const REDIRECT_PATH = "callback.html";
-const AUTH_SCOPES = ["playlist-read-private", "playlist-read-collaborative"].join(" ");
-
-const LS_CLIENT = "song_ranker_spotify_client_id";
 const LS_SAVED_RANKINGS = "song_ranker_saved_rankings";
 const LS_SESSIONS = "song_ranker_sessions_v2";
 const LS_THEME = "song_ranker_theme";
 /** Pre-v2 in-progress keys, migrated into LS_SESSIONS on startup. */
 const LS_LEGACY_AUTOSAVE = "song_ranker_progress_autosave";
 const LS_LEGACY_NAMED = "song_ranker_progress_named";
-/** `{prefix}{artistId}:{albums|all}` → JSON { v, savedAt, tracks } */
-const LS_ARTIST_CACHE_PREFIX = "song_ranker_artist_cache_v2:";
-const ARTIST_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-const SS_VERIFIER = "song_ranker_pkce_verifier";
-const SS_TOKEN = "song_ranker_access_token";
-const SS_EXPIRES = "song_ranker_token_expires_at";
-const SS_REFRESH = "song_ranker_refresh_token";
-
-/** What was typed before leaving for Spotify sign-in, so it can be picked up afterwards. */
-const SS_PENDING_INPUT = "song_ranker_pending_input";
-
 /** Curated quick-start artists: { id (Apple Music artist id), label }. */
-const RANK_PRESETS = [{ id: 2715720, label: "Kanye West" }];
-
-const isLocalDev =
-  location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const RANK_PRESETS = [
+  { id: 159260351, label: "Taylor Swift" },
+  { id: 2715720, label: "Kanye West" },
+  { id: 1419227, label: "Beyoncé" },
+  { id: 368183298, label: "Kendrick Lamar" },
+  { id: 657515, label: "Radiohead" },
+  { id: 1065981054, label: "Billie Eilish" },
+  { id: 1126808565, label: "Bad Bunny" },
+  { id: 136975, label: "The Beatles" },
+];
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
 /* ------------------------------------------------------------------ */
 
 const $ = (id) => document.getElementById(id);
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function setStatus(el, text, isError = false) {
   if (!el) return;
@@ -72,7 +59,7 @@ function newId() {
   return `s-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-/** Only allow links to Spotify (or plain https) — saved data and share links are untrusted. */
+/** Only allow https links — saved data and share links are untrusted. */
 function safeHref(url) {
   try {
     const u = new URL(url);
@@ -102,323 +89,8 @@ function plural(n, word) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Spotify auth (PKCE)                                                 */
+/* Song lists                                                          */
 /* ------------------------------------------------------------------ */
-
-function basePath() {
-  const p = location.pathname;
-  if (p.endsWith("/")) return p;
-  return p.replace(/\/[^/]+$/, "/") || "/";
-}
-
-function redirectUri() {
-  if (location.protocol === "file:" || !location.host) {
-    return `http://127.0.0.1:8765/${REDIRECT_PATH}`;
-  }
-  return `${location.protocol}//${location.host}${basePath()}${REDIRECT_PATH}`;
-}
-
-function base64urlEncode(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function generatePkce() {
-  const verifier = base64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return { verifier, challenge: base64urlEncode(digest) };
-}
-
-function getStoredClientId() {
-  return localStorage.getItem(LS_CLIENT) || "";
-}
-
-function getBakedClientId() {
-  return (typeof window.SONG_RANKER_CLIENT_ID === "string" ? window.SONG_RANKER_CLIENT_ID : "").trim();
-}
-
-function getEffectiveClientId() {
-  return getStoredClientId().trim() || getBakedClientId();
-}
-
-function getAccessToken() {
-  const t = sessionStorage.getItem(SS_TOKEN);
-  const exp = Number(sessionStorage.getItem(SS_EXPIRES) || 0);
-  if (!t || Date.now() > exp - 60_000) return null;
-  return t;
-}
-
-function hasSpotifySession() {
-  return !!getAccessToken() || !!sessionStorage.getItem(SS_REFRESH);
-}
-
-function setAccessToken(token, expiresInSec) {
-  sessionStorage.setItem(SS_TOKEN, token);
-  sessionStorage.setItem(SS_EXPIRES, String(Date.now() + expiresInSec * 1000));
-}
-
-function clearTokens() {
-  sessionStorage.removeItem(SS_TOKEN);
-  sessionStorage.removeItem(SS_EXPIRES);
-  sessionStorage.removeItem(SS_REFRESH);
-}
-
-let refreshPromise = null;
-
-/**
- * Returns a usable access token, refreshing it when expired (or when `force` is set after a 401).
- * Only a rejected refresh token signs the user out; a network blip just returns null.
- */
-async function getValidAccessToken(force = false) {
-  if (!force) {
-    const t = getAccessToken();
-    if (t) return t;
-  }
-  const rt = sessionStorage.getItem(SS_REFRESH);
-  const clientId = getEffectiveClientId();
-  if (!rt || !clientId) return null;
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = (async () => {
-    try {
-      const res = await fetch("https://accounts.spotify.com/api/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: rt, client_id: clientId }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 400 || res.status === 401) clearTokens();
-        return null;
-      }
-      setAccessToken(data.access_token, data.expires_in || 3600);
-      if (data.refresh_token) sessionStorage.setItem(SS_REFRESH, data.refresh_token);
-      return data.access_token;
-    } catch {
-      return null;
-    } finally {
-      refreshPromise = null;
-    }
-  })();
-  return refreshPromise;
-}
-
-async function startLogin() {
-  const clientId = getEffectiveClientId();
-  if (!clientId) {
-    setStatus($("auth-status"), "No Spotify Client ID configured. Set it in config.public.js.", true);
-    return;
-  }
-  const { verifier, challenge } = await generatePkce();
-  sessionStorage.setItem(SS_VERIFIER, verifier);
-  sessionStorage.setItem(SS_PENDING_INPUT, $("source-input").value.trim());
-  const auth = new URL("https://accounts.spotify.com/authorize");
-  auth.searchParams.set("client_id", clientId);
-  auth.searchParams.set("response_type", "code");
-  auth.searchParams.set("redirect_uri", redirectUri());
-  auth.searchParams.set("scope", AUTH_SCOPES);
-  auth.searchParams.set("code_challenge_method", "S256");
-  auth.searchParams.set("code_challenge", challenge);
-  location.href = auth.toString();
-}
-
-async function handleAuthReturn() {
-  const params = new URLSearchParams(location.search);
-  const code = params.get("code");
-  const err = params.get("error");
-  const authStatus = $("auth-status");
-  if (!code && !err) return;
-  history.replaceState({}, "", location.pathname);
-  if (err) {
-    setStatus(authStatus, `Spotify sign-in didn’t finish: ${params.get("error_description") || err}`, true);
-    return;
-  }
-  const verifier = sessionStorage.getItem(SS_VERIFIER);
-  const clientId = getEffectiveClientId();
-  if (!verifier || !clientId) {
-    setStatus(authStatus, "Sign-in expired. Please try again.", true);
-    return;
-  }
-  try {
-    const res = await fetch("https://accounts.spotify.com/api/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri(),
-        client_id: clientId,
-        code_verifier: verifier,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error_description || data.error || "Token exchange failed");
-    setAccessToken(data.access_token, data.expires_in || 3600);
-    if (data.refresh_token) sessionStorage.setItem(SS_REFRESH, data.refresh_token);
-    sessionStorage.removeItem(SS_VERIFIER);
-    setStatus(authStatus, "");
-  } catch (e) {
-    setStatus(authStatus, e.message || String(e), true);
-  }
-}
-
-function signOutSpotify() {
-  clearTokens();
-  updateAuthUi();
-  setStatus($("auth-status"), "Signed out.");
-}
-
-async function updateAuthUi() {
-  const signedIn = hasSpotifySession();
-  $("spotify-signin-hint").classList.toggle("hidden", signedIn);
-  $("btn-logout-spotify").classList.toggle("hidden", !signedIn);
-  const userEl = $("user-display");
-  if (!signedIn) {
-    userEl.classList.add("hidden");
-    userEl.textContent = "";
-    return;
-  }
-  try {
-    const me = await api("/me");
-    userEl.textContent = me.display_name || me.id || "Signed in";
-  } catch {
-    userEl.textContent = hasSpotifySession() ? "Signed in" : "";
-  }
-  userEl.classList.toggle("hidden", !userEl.textContent);
-}
-
-/* ------------------------------------------------------------------ */
-/* Spotify Web API                                                     */
-/* ------------------------------------------------------------------ */
-
-/** Gap between paginated calls, to stay under Spotify's rolling rate limit. */
-const SPOTIFY_GAP_MS = 120;
-/** Wait automatically for Retry-After up to this long; beyond it, stop and tell the user. */
-const MAX_AUTO_WAIT_SEC = 20;
-const MAX_429_RETRIES = 3;
-
-let spotifyCooldownUntil = 0;
-let countdownTimer = null;
-
-function clearCountdown() {
-  if (countdownTimer) clearInterval(countdownTimer);
-  countdownTimer = null;
-}
-
-/** Shows a live "try again in Ns" message in the load status line. */
-function showCountdown(seconds, template, doneText) {
-  clearCountdown();
-  const el = $("load-status");
-  const end = Date.now() + seconds * 1000;
-  const render = () => {
-    const left = Math.ceil((end - Date.now()) / 1000);
-    if (left <= 0) {
-      clearCountdown();
-      if (doneText != null) setStatus(el, doneText);
-      return;
-    }
-    setStatus(el, template.replace("{s}", left), true);
-  };
-  render();
-  countdownTimer = setInterval(render, 1000);
-}
-
-function parseRetryAfterSeconds(raw) {
-  if (raw == null || raw === "") return null;
-  const t = String(raw).trim();
-  if (/^\d+(\.\d+)?$/.test(t)) return Math.max(1, parseFloat(t));
-  const ms = Date.parse(t);
-  if (!Number.isNaN(ms)) return Math.max(1, Math.ceil((ms - Date.now()) / 1000));
-  return null;
-}
-
-function rateLimitError(seconds) {
-  const err = new Error("Spotify is rate limiting this app.");
-  err.code = "SPOTIFY_429";
-  err.retryAfterSeconds = Math.ceil(seconds);
-  return err;
-}
-
-function spotifyErrorDetail(body) {
-  const e = body?.error;
-  if (typeof e === "string") return e;
-  if (typeof e?.message === "string") return e.message;
-  return "";
-}
-
-async function api(pathOrUrl) {
-  const url = pathOrUrl.startsWith("http") ? pathOrUrl : `https://api.spotify.com/v1${pathOrUrl}`;
-  let token = await getValidAccessToken();
-  if (!token) throw new Error("Please sign in with Spotify again.");
-
-  const cooldown = (spotifyCooldownUntil - Date.now()) / 1000;
-  if (cooldown > MAX_AUTO_WAIT_SEC) throw rateLimitError(cooldown);
-  if (cooldown > 0) await sleep(cooldown * 1000);
-
-  let retried401 = false;
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-    if (res.status === 401 && !retried401) {
-      retried401 = true;
-      token = await getValidAccessToken(true);
-      if (token) continue;
-    }
-    if (res.status === 401) {
-      clearTokens();
-      updateAuthUi();
-      throw new Error("Your Spotify session expired. Please sign in again.");
-    }
-    if (res.status === 429) {
-      await res.text().catch(() => {});
-      const sec = parseRetryAfterSeconds(res.headers.get("Retry-After")) ?? 3 + attempt * 4;
-      spotifyCooldownUntil = Date.now() + sec * 1000;
-      if (sec > MAX_AUTO_WAIT_SEC || attempt >= MAX_429_RETRIES) throw rateLimitError(sec);
-      showCountdown(sec, "Spotify asked us to slow down. Continuing in {s}s…", null);
-      await sleep(sec * 1000 + Math.random() * 400);
-      clearCountdown();
-      continue;
-    }
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      const detail = spotifyErrorDetail(body) || `${res.status} ${res.statusText}`;
-      if (res.status === 403) {
-        throw new Error(
-          `Spotify refused the request (${detail}). Either this Spotify account isn’t on the app’s user list in the Spotify developer dashboard, or it’s a playlist you don’t own. For someone else’s playlist, copy its songs into one of your own and use that link.`
-        );
-      }
-      if (res.status === 404) throw new Error("Spotify couldn’t find that. Check the link and try again.");
-      throw new Error(`Spotify error: ${detail}`);
-    }
-    return res.json();
-  }
-}
-
-function parseSpotifyInput(input) {
-  const s = (input || "").trim();
-  const m =
-    s.match(/spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|artist|album|track)\/([a-zA-Z0-9]+)/) ||
-    s.match(/^spotify:(playlist|artist|album|track):([a-zA-Z0-9]+)$/);
-  return m ? { type: m[1], id: m[2] } : null;
-}
-
-function pickImage(images) {
-  if (!Array.isArray(images) || !images.length) return null;
-  // Spotify returns largest first (640, 300, 64); 300 is plenty for cards.
-  return (images[1] || images[0]).url || null;
-}
-
-function makeTrack(t, album) {
-  return {
-    id: t.id,
-    name: t.name,
-    artists: (t.artists || []).map((a) => a.name).join(", "),
-    album: album?.name || "",
-    image: pickImage(album?.images),
-    ms: t.duration_ms || 0,
-    url: t.external_urls?.spotify || `https://open.spotify.com/track/${t.id}`,
-  };
-}
 
 /**
  * Title used to spot the same song released several times (single + album, deluxe,
@@ -456,101 +128,6 @@ function dedupeSongs(tracks) {
     out.push(t);
   }
   return out;
-}
-
-async function fetchPaged(firstUrl, onPage) {
-  let next = firstUrl;
-  let first = true;
-  while (next) {
-    if (!first) await sleep(SPOTIFY_GAP_MS);
-    first = false;
-    const data = await api(next);
-    onPage(data.items || []);
-    next = data.next;
-  }
-}
-
-async function fetchPlaylist(playlistId, onProgress) {
-  const meta = await api(`/playlists/${encodeURIComponent(playlistId)}?fields=name,images`);
-  const out = [];
-  await fetchPaged(`/playlists/${encodeURIComponent(playlistId)}/items?limit=50`, (items) => {
-    for (const item of items) {
-      const t = item.track || item.item;
-      if (!t || !t.id || t.type === "episode") continue;
-      out.push(makeTrack(t, t.album));
-    }
-    onProgress?.(`Loading playlist… ${out.length} songs`);
-  });
-  if (!out.length) {
-    throw new Error("Spotify didn’t share any songs from this playlist. If it isn’t yours, copy its songs into one of your own and use that link.");
-  }
-  return { tracks: dedupeSongs(out), label: meta.name || "Playlist", image: pickImage(meta.images) };
-}
-
-async function fetchAlbum(albumId) {
-  const meta = await api(`/albums/${encodeURIComponent(albumId)}`);
-  const out = [];
-  const push = (items) => {
-    for (const t of items) out.push(makeTrack(t, meta));
-  };
-  push(meta.tracks?.items || []);
-  if (meta.tracks?.next) await fetchPaged(meta.tracks.next, push);
-  return { tracks: dedupeSongs(out), label: meta.name || "Album", image: pickImage(meta.images) };
-}
-
-function getArtistCache(key) {
-  const data = readJson(LS_ARTIST_CACHE_PREFIX + key, null);
-  if (!data || data.v !== 2 || !Array.isArray(data.tracks)) return null;
-  if (Date.now() - (data.savedAt || 0) > ARTIST_CACHE_MAX_AGE_MS) {
-    localStorage.removeItem(LS_ARTIST_CACHE_PREFIX + key);
-    return null;
-  }
-  return data;
-}
-
-function setArtistCache(key, payload) {
-  writeJson(LS_ARTIST_CACHE_PREFIX + key, { v: 2, savedAt: Date.now(), ...payload });
-}
-
-/**
- * Artist discography: one call per 10 releases, then one per album. Albums are visited
- * oldest-first so the original release of a song wins over later deluxe/compilation copies.
- * Results are cached per artist for 30 days to avoid repeating the crawl.
- */
-async function fetchArtist(artistId, includeSingles, onProgress) {
-  const cacheKey = `${artistId}:${includeSingles ? "all" : "albums"}`;
-  const cached = getArtistCache(cacheKey);
-  if (cached) return { tracks: cached.tracks, label: cached.label, image: cached.image, fromCache: true };
-
-  const artist = await api(`/artists/${encodeURIComponent(artistId)}`);
-  const groups = includeSingles ? "album,single" : "album";
-  const albums = [];
-  onProgress?.("Finding albums…");
-  await fetchPaged(
-    `/artists/${encodeURIComponent(artistId)}/albums?include_groups=${groups}&limit=10`,
-    (items) => albums.push(...items)
-  );
-  const groupRank = { album: 0, single: 1 };
-  albums.sort(
-    (a, b) =>
-      (groupRank[a.album_group || a.album_type] ?? 2) - (groupRank[b.album_group || b.album_type] ?? 2) ||
-      String(a.release_date || "").localeCompare(String(b.release_date || ""))
-  );
-
-  const out = [];
-  for (let i = 0; i < albums.length; i++) {
-    const album = albums[i];
-    onProgress?.(`Loading albums… ${i + 1} of ${albums.length}`);
-    if (i > 0) await sleep(SPOTIFY_GAP_MS);
-    await fetchPaged(`/albums/${encodeURIComponent(album.id)}/tracks?limit=50`, (items) => {
-      for (const t of items) {
-        if ((t.artists || []).some((a) => a.id === artistId)) out.push(makeTrack(t, album));
-      }
-    });
-  }
-  const result = { tracks: dedupeSongs(out), label: artist.name || "Artist", image: pickImage(artist.images) };
-  setArtistCache(cacheKey, result);
-  return result;
 }
 
 /* ------------------------------------------------------------------ */
@@ -746,7 +323,7 @@ function showNewStep(step) {
 }
 
 function isLink(text) {
-  return /^(https?:\/\/|spotify:)|\b(spotify|apple)\.com\//i.test(text);
+  return /^(https?:\/\/|spotify:)|\b[\w-]+\.com\//i.test(text);
 }
 
 function updateLoadButtonState() {
@@ -763,7 +340,6 @@ function updateLoadButtonState() {
 /** Runs one loading task at a time with status and errors shown in `statusEl`. */
 async function runTask(message, task, statusEl = $("load-status")) {
   if (loadInFlight) return;
-  clearCountdown();
   setStatus(statusEl, message);
   loadInFlight = true;
   updateLoadButtonState();
@@ -771,15 +347,7 @@ async function runTask(message, task, statusEl = $("load-status")) {
     await task((msg) => setStatus(statusEl, msg));
     setStatus(statusEl, "");
   } catch (e) {
-    if (e?.code === "SPOTIFY_429") {
-      showCountdown(
-        e.retryAfterSeconds,
-        "Spotify is rate limiting this app. Try again in {s}s, or search for the artist or album instead.",
-        "You can try loading again now."
-      );
-    } else {
-      setStatus(statusEl, e.message || String(e), true);
-    }
+    setStatus(statusEl, e.message || String(e), true);
   } finally {
     loadInFlight = false;
     updateLoadButtonState();
@@ -799,73 +367,66 @@ function runLoad(message, load, statusEl) {
   );
 }
 
-/** Handles the one search box: a Spotify link, an Apple Music link, or plain search text. */
+/** Handles the search box: an Apple Music link, or plain search text. */
 function submitSource() {
   const text = $("source-input").value.trim();
   const status = $("load-status");
   $("search-results").replaceChildren();
-  clearCountdown();
-  const spotify = parseSpotifyInput(text);
-  if (spotify) {
-    if (spotify.type === "track") {
-      setStatus(status, "That’s a single song. Paste a playlist, album or artist link instead.", true);
-    } else if (!hasSpotifySession()) {
-      setStatus(
-        status,
-        spotify.type === "playlist"
-          ? "Spotify only shares playlists with people who are signed in. Use the sign-in link above and this playlist will load when you’re back."
-          : `Sign in with Spotify to use this link, or just search for the ${spotify.type} by name. No account needed.`,
-        true
-      );
-    } else {
-      loadSpotify(spotify.type, spotify.id);
-    }
-    return;
-  }
   const apple = Catalog.parseAppleLink(text);
   if (apple?.type === "album") return void openAlbum(apple.id);
   if (apple?.type === "artist") return void openArtist(apple.id);
-  if (apple?.type === "playlist") {
-    setStatus(status, "Apple Music playlists can’t be loaded. Search for an artist or album, or paste a Spotify playlist link.", true);
-    return;
-  }
   if (isLink(text)) {
-    setStatus(status, "That link isn’t supported. Try a Spotify playlist, album or artist link, or search by name.", true);
+    $("paste-box").open = true;
+    setStatus(status, "That link can’t be loaded. Search by name, or paste the song titles as a list below.", true);
     return;
   }
   runTask("Searching…", async () => renderSearchResults(await Catalog.search(text)));
 }
 
-function loadSpotify(kind, id) {
-  return runLoad("Loading…", async (onProgress) => {
-    let loaded;
-    if (kind === "playlist") loaded = await fetchPlaylist(id, onProgress);
-    else if (kind === "album") loaded = await fetchAlbum(id);
-    else loaded = await fetchArtist(id, false, onProgress);
-    return { ...loaded, tracks: await useApplePreviews(loaded.tracks, onProgress) };
-  });
+/** Splits "Song - Artist" (either order, any dash, tab or "by"). A bare title has no artist. */
+function parseSongLine(line) {
+  const parts = line.split(/\s+[-\u2013\u2014|]\s+|\t+/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    return {
+      name: parts.slice(0, -1).join(" - "),
+      artists: parts[parts.length - 1],
+      alt: { name: parts.slice(1).join(" - "), artists: parts[0] },
+    };
+  }
+  const by = line.match(/^(.+)\s+by\s+(.+)$/i);
+  return by ? { name: by[1], artists: by[2], alt: { name: line, artists: "" } } : { name: line, artists: "" };
 }
 
-/**
- * Swaps Spotify songs to their Apple ids and preview clips, keeping the title, art and
- * link they came with. Apple's clips play without an account and can be hidden in blind
- * mode; the ids also keep challenge links short. Songs Apple lacks are marked `noClip`.
- */
-async function useApplePreviews(tracks, onProgress) {
-  const matches = await Catalog.matchSongs(tracks, FIRST_MATCHES, (done, total) => {
-    onProgress(`Finding previews… ${done} of ${total}`);
-  });
-  const used = new Set();
-  return tracks.map((t, i) => {
-    const m = matches[i];
-    if (m === undefined) return t; // looked up later, while ranking
-    // Two songs claiming the same Apple song means one is wrong, so only the first gets it.
-    if (!m || used.has(m.id)) return { ...t, noClip: true };
-    used.add(m.id);
-    return { ...t, id: m.id, preview: m.preview };
-  });
+/** Pasted text, one song per line, with list numbers and bullets removed. */
+function parseSongList(text) {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^(\d{1,4}[.)]\s+|[-*\u2022]\s+)/, "").slice(0, 300))
+    .filter(Boolean)
+    .slice(0, MAX_PASTED)
+    .map((l, i) => ({ id: `p${i}`, album: "", image: null, url: "", ...parseSongLine(l) }));
 }
 
+/** Matches a pasted list to Apple's catalog. Songs Apple lacks can still be ranked by title. */
+function loadPastedList() {
+  const songs = parseSongList($("paste-input").value);
+  return runLoad(
+    "Finding your songs…",
+    async (onProgress) => {
+      const matches = await Catalog.matchSongs(songs, FIRST_MATCHES, (done, total) => {
+        onProgress(`Finding your songs… ${done} of ${total}`);
+      });
+      const tracks = songs.map((t, i) => {
+        if (matches[i] === undefined) return t; // looked up later, while ranking
+        return matches[i] || { ...t, noClip: true };
+      });
+      return { tracks: dedupeSongs(tracks), label: "My song list" };
+    },
+    $("paste-status")
+  );
+}
+
+const MAX_PASTED = 1000;
 /** Songs matched before ranking starts; the rest are matched during it (see findPreviews). */
 const FIRST_MATCHES = 40;
 
@@ -1015,7 +576,12 @@ function showReady(loaded) {
   setStatus($("ready-status"), "");
   $("ready-kicker").classList.toggle("hidden", !loaded.challenge);
   // Blind mode leaves out songs known to have no preview clip.
-  const missing = loaded.tracks.filter((t) => t.noClip).length;
+  const notFound = loaded.tracks.filter((t) => t.noClip).map((t) => t.name);
+  const missing = notFound.length;
+  if (missing) {
+    const more = missing > 5 ? ` and ${missing - 5} more` : "";
+    setStatus($("ready-status"), `Not found on Apple Music, so no preview: ${notFound.slice(0, 5).join(", ")}${more}. You can still rank them.`);
+  }
   $("blind-option").classList.toggle("hidden", n - missing < 2);
   $("blind-mode").checked = false;
   $("blind-note").textContent = missing ? `, leaves out ${plural(missing, "song")} with no clip` : "";
@@ -1146,7 +712,16 @@ function fillCard(side, track) {
   $(`card-${side}`).setAttribute("aria-label", `Choose ${name}`);
   fillArt(side, hidden ? null : track);
   fillPreviewButton(side, track);
+  fillAppleBadge(side, track, hidden);
   $(`down-${side}`).setAttribute("aria-label", `Send ${name} to the bottom`);
+}
+
+/** Apple asks for its badge beside previews. In blind mode it links to the home page, not the song. */
+function fillAppleBadge(side, track, hidden) {
+  const badge = $(`apple-${side}`);
+  const id = track && (track.id.match(/^a\d+$/) ? track.id : track.appleId);
+  badge.classList.toggle("invisible", !track?.preview);
+  badge.href = id && !hidden ? `https://music.apple.com/us/song/${id.slice(1)}` : "https://music.apple.com/";
 }
 
 function fillPreviewButton(side, track) {
@@ -1199,6 +774,9 @@ async function findPreviews() {
       if (match) {
         track.preview = match.preview;
         track.appleId = match.id;
+        // Pasted songs take Apple's spelling and art; others only fill in what's missing.
+        if (!track.url) Object.assign(track, { name: match.name, artists: match.artists, album: match.album, url: match.url });
+        if (!track.image) track.image = match.image;
       } else {
         track.noClip = true;
       }
@@ -1223,18 +801,6 @@ function fillArt(side, track) {
   img.classList.toggle("art-empty", !src);
   if (src) img.src = src;
   else img.removeAttribute("src");
-  // Challenge links leave out Spotify cover art to stay short; fetch it when the song comes up.
-  if (track && !src && Catalog.isSpotifyId(track.id) && !track.artTried) {
-    track.artTried = true;
-    Catalog.spotifyArt(track.id).then((url) => {
-      if (!url) return;
-      track.image = url;
-      const pair = active?.ranker.currentPair();
-      if (!pair || active.byId.get(pair[side]) !== track) return;
-      fillArt(side, track);
-      persistActive();
-    });
-  }
 }
 
 /** One shared player for preview clips, so two songs never play at once. */
@@ -1489,8 +1055,8 @@ async function copyShareLink() {
   await copyLink(url, el, "Link copied. Anyone can open it, no account needed.");
 }
 
-/** Fetches a picture as a data: URL so a saved page works offline; null when unavailable. */
-async function imageAsData(url) {
+/** Fetches a picture or font as a data: URL so a saved page works offline; null when unavailable. */
+async function dataUrl(url) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return null;
@@ -1515,15 +1081,25 @@ async function downloadSharePage() {
   const metaText = $("results-meta").textContent;
   setStatus(el, "Building the page…");
   try {
-    const res = await fetch(document.querySelector('link[href^="styles.css"]').href);
-    if (!res.ok) throw new Error("styles");
-    const css = await res.text();
+    const sheets = await Promise.all(
+      [...document.querySelectorAll('link[rel="stylesheet"]')].map(async (link) => {
+        const res = await fetch(link.href);
+        if (!res.ok) throw new Error("styles");
+        return res.text();
+      })
+    );
+    let css = sheets.join("\n");
+    // Put the font inside the file too; without it the page falls back to a system font.
+    for (const [, file] of css.matchAll(/url\((fonts\/[\w.-]+)\)/g)) {
+      const data = await dataUrl(file);
+      if (data) css = css.replace(file, () => data);
+    }
 
     // Albums share art, so fetch each picture once, at a size that suits the list.
     const art = new Map();
     for (const img of list.querySelectorAll("img[src]")) {
       const small = img.src.replace(/\/\d+x\d+bb\./, "/120x120bb.");
-      if (!art.has(small)) art.set(small, imageAsData(small));
+      if (!art.has(small)) art.set(small, dataUrl(small));
       img.dataset.small = small;
     }
     for (const img of list.querySelectorAll("img[data-small]")) {
@@ -1541,9 +1117,6 @@ async function downloadSharePage() {
     page.head.prepend(page.createElement("meta"));
     page.head.firstChild.setAttribute("charset", "UTF-8");
     add(page.head, "meta", { name: "viewport", content: "width=device-width, initial-scale=1" });
-    for (const link of document.querySelectorAll('link[href*="fonts.googleapis.com/css"]')) {
-      add(page.head, "link", { rel: "stylesheet", href: link.href });
-    }
     add(page.head, "style", { textContent: css });
     const app = add(page.body, "div", { className: "app" });
     const head = add(app, "header", { className: "results-head" });
@@ -1664,107 +1237,6 @@ function rankAgain() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Online backup (Supabase, optional)                                  */
-/* ------------------------------------------------------------------ */
-
-let supabaseClient = null;
-
-function getSyncPayload() {
-  return { v: 2, savedRankings: getSavedRankings(), sessions: getSessions() };
-}
-
-function applySyncPayload(obj) {
-  if (!obj || (obj.v !== 1 && obj.v !== 2)) throw new Error("That online backup isn’t valid.");
-  setSavedRankings(Array.isArray(obj.savedRankings) ? obj.savedRankings : []);
-  if (obj.v === 2) {
-    setSessions(Array.isArray(obj.sessions) ? obj.sessions : []);
-  } else {
-    const migrated = [];
-    if (typeof obj.autosave === "string") {
-      const s = sessionFromLegacySnapshot(JSON.parse(obj.autosave));
-      if (s) migrated.push(s);
-    }
-    for (const named of obj.namedProgress || []) {
-      const s = sessionFromLegacySnapshot(named?.snapshot, named?.name);
-      if (s) migrated.push(s);
-    }
-    setSessions(migrated);
-  }
-  renderSessionList();
-  renderSavedRankingsList();
-}
-
-async function ensureSupabaseSession() {
-  let {
-    data: { session },
-  } = await supabaseClient.auth.getSession();
-  if (!session) {
-    const { error } = await supabaseClient.auth.signInAnonymously();
-    if (error) throw error;
-    ({
-      data: { session },
-    } = await supabaseClient.auth.getSession());
-  }
-  if (!session?.user?.id) throw new Error("Couldn’t connect to online backup.");
-  return session;
-}
-
-async function initCloudSync() {
-  const url = String(window.SONG_RANKER_SUPABASE_URL || "").trim();
-  const key = String(window.SONG_RANKER_SUPABASE_ANON_KEY || "").trim();
-  if (!url || !key || location.protocol === "file:") return;
-  const statusEl = $("cloud-status");
-  const syncBtn = $("btn-cloud-sync");
-  const restoreBtn = $("btn-cloud-restore");
-  $("cloud-panel").classList.remove("hidden");
-  setStatus(statusEl, "Connecting…");
-  try {
-    const mod = await import("https://esm.sh/@supabase/supabase-js@2.49.1");
-    supabaseClient = mod.createClient(url, key, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
-    });
-    await ensureSupabaseSession();
-  } catch (e) {
-    console.warn(e);
-    setStatus(statusEl, "Online backup isn’t reachable right now.", true);
-    return;
-  }
-  setStatus(statusEl, "Back up your lists and in-progress rankings so you can restore them on another device.");
-  syncBtn.disabled = false;
-  restoreBtn.disabled = false;
-
-  syncBtn.addEventListener("click", async () => {
-    try {
-      setStatus(statusEl, "Uploading…");
-      const session = await ensureSupabaseSession();
-      const { error } = await supabaseClient.from("song_ranker_sync").upsert(
-        { user_id: session.user.id, data: getSyncPayload(), updated_at: new Date().toISOString() },
-        { onConflict: "user_id" }
-      );
-      if (error) throw error;
-      setStatus(statusEl, "Backed up.");
-    } catch (e) {
-      setStatus(statusEl, e.message || String(e), true);
-    }
-  });
-
-  restoreBtn.addEventListener("click", async () => {
-    if (!confirm("Replace this device’s lists and in-progress rankings with your online backup?")) return;
-    try {
-      setStatus(statusEl, "Downloading…");
-      await ensureSupabaseSession();
-      const { data, error } = await supabaseClient.from("song_ranker_sync").select("data").maybeSingle();
-      if (error) throw error;
-      if (!data?.data) throw new Error("Nothing backed up yet.");
-      applySyncPayload(data.data);
-      setStatus(statusEl, "Restored.");
-    } catch (e) {
-      setStatus(statusEl, e.message || String(e), true);
-    }
-  });
-}
-
-/* ------------------------------------------------------------------ */
 /* Theme, keyboard, wiring                                             */
 /* ------------------------------------------------------------------ */
 
@@ -1806,26 +1278,16 @@ function initKeyboard() {
   });
 }
 
-/** Local-only config.js (gitignored) can override Client ID / Supabase keys during development. */
-function loadLocalConfig() {
-  if (!isLocalDev) return Promise.resolve();
-  return new Promise((resolve) => {
-    const s = document.createElement("script");
-    s.src = "config.js";
-    s.onload = resolve;
-    s.onerror = resolve;
-    document.head.appendChild(s);
-  });
-}
-
 function wireUi() {
-  $("btn-login").addEventListener("click", startLogin);
-  $("btn-logout-spotify").addEventListener("click", signOutSpotify);
-
   $("source-input").addEventListener("input", updateLoadButtonState);
   $("source-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (!$("btn-load").disabled) submitSource();
+  });
+  $("paste-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if ($("paste-input").value.trim()) loadPastedList();
+    else setStatus($("paste-status"), "Paste at least two songs, one per line.", true);
   });
   const presetWrap = $("preset-buttons");
   for (const p of RANK_PRESETS) {
@@ -1879,22 +1341,21 @@ function wireUi() {
   });
 
   window.addEventListener("pagehide", () => persistActive(true));
+}
 
-  if (isLocalDev || !getBakedClientId()) {
-    $("dev-setup").classList.remove("hidden");
-    $("redirect-uri-display").textContent = redirectUri();
-    $("client-id").value = getStoredClientId();
-    $("btn-save-client").addEventListener("click", () => {
-      const v = $("client-id").value.trim();
-      if (v) localStorage.setItem(LS_CLIENT, v);
-      else localStorage.removeItem(LS_CLIENT);
-      setStatus($("auth-status"), v ? "Client ID saved." : "Client ID override cleared.");
-    });
+/** Clears what the removed Spotify sign-in left in this browser. */
+function removeSpotifyLeftovers() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key === "song_ranker_spotify_client_id" || key.startsWith("song_ranker_artist_cache")) localStorage.removeItem(key);
+    }
+  } catch {
+    // storage blocked: nothing to clear
   }
 }
 
 async function init() {
-  await loadLocalConfig();
+  removeSpotifyLeftovers();
   initTheme();
   initKeyboard();
   wireUi();
@@ -1907,17 +1368,7 @@ async function init() {
       true
     );
   }
-  const pendingInput = sessionStorage.getItem(SS_PENDING_INPUT) || "";
-  sessionStorage.removeItem(SS_PENDING_INPUT);
-  await handleAuthReturn();
-  await getValidAccessToken();
-  updateAuthUi();
-  if (!(await openChallengeLink()) && pendingInput) {
-    $("source-input").value = pendingInput;
-    updateLoadButtonState();
-    if (hasSpotifySession()) submitSource();
-  }
-  initCloudSync().catch((e) => console.warn(e));
+  await openChallengeLink();
 }
 
 init().catch((err) => console.error(err));

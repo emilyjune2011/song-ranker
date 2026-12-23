@@ -3,25 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Cache-Control" content="no-cache" />
-  <script>
-    (function () {
-      var p = location.pathname;
-      var dir = p;
-      if (!dir.endsWith("/")) {
-        if (/\.html$/i.test(dir)) dir = dir.replace(/\/[^/]+$/, "/");
-        else dir = dir + "/";
-      }
-      var b = document.createElement("base");
-      b.href = location.origin + dir;
-      document.head.insertBefore(b, document.head.children[1] || null);
-    })();
-  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Song ranker</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=39" />
+  <meta name="description" content="Rank any artist's songs by picking your favorite of two. Free, no account needed." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' https://itunes.apple.com https://*.mzstatic.com https://*.scdn.co https://*.spotifycdn.com; img-src 'self' data: https://*.mzstatic.com https://toolbox.marketingtools.apple.com https://*.scdn.co https://*.spotifycdn.com; media-src https://*.itunes.apple.com https://*.mzstatic.com; base-uri 'none'; form-action 'self'" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Song ranker" />
+  <meta property="og:description" content="Pick your favorite of two songs, over and over, and get your ranked list. No account needed." />
+  <meta property="og:image" content="https://emilyjune2011.github.io/song-ranker/preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-180.png" />
+  <link rel="stylesheet" href="fonts.css?v=1" />
+  <link rel="stylesheet" href="styles.css?v=40" />
 </head>
 <body>
   <div class="app">
@@ -31,10 +26,6 @@
         <p class="tagline">Pick your favorite of two, over and over. Get a clean ranked list.</p>
       </div>
       <div class="header-tools">
-        <div id="account" class="account">
-          <span id="user-display" class="user-display hidden"></span>
-          <button type="button" id="btn-logout-spotify" class="btn-link hidden">Sign out</button>
-        </div>
         <label class="theme-toggle">
           <span class="visually-hidden">Color theme</span>
           <select id="theme-select" class="select-input select-compact">
@@ -60,19 +51,24 @@
         <div id="load-form">
           <label class="field-label" for="source-input">Search for an artist or album</label>
           <form id="source-form" class="input-row">
-            <input id="source-input" type="text" enterkeyhint="search" placeholder="Artist, album, or a Spotify playlist link" autocomplete="off" />
+            <input id="source-input" type="text" enterkeyhint="search" placeholder="Artist or album" autocomplete="off" />
             <button type="submit" id="btn-load" class="btn primary" disabled>Search</button>
           </form>
           <div class="preset-row">
             <span class="preset-label">Or try</span>
             <div id="preset-buttons" class="preset-buttons" role="group" aria-label="Quick start presets"></div>
           </div>
-          <p class="hint source-hint">
-            No account needed. To rank a Spotify playlist, paste its link above<span id="spotify-signin-hint"> and
-            <button type="button" id="btn-login" class="btn-link">sign in with Spotify</button></span>.
-          </p>
           <p id="load-status" class="status" role="status" aria-live="polite"></p>
           <div id="search-results" class="search-results"></div>
+          <details id="paste-box" class="paste-box">
+            <summary>Or paste your own list of songs</summary>
+            <form id="paste-form">
+              <label class="field-label" for="paste-input">One song per line, with the artist if you can</label>
+              <textarea id="paste-input" rows="6" spellcheck="false" placeholder="Dreams - Fleetwood Mac&#10;Ribs - Lorde&#10;September - Earth, Wind &amp; Fire"></textarea>
+              <button type="submit" class="btn primary btn-sm">Use these songs</button>
+              <p id="paste-status" class="status" role="status" aria-live="polite"></p>
+            </form>
+          </details>
         </div>
 
         <div id="album-picker" class="hidden">
@@ -118,25 +114,6 @@
         <p id="saved-rankings-empty" class="hint hidden">Lists you finish show up here.</p>
       </section>
 
-      <section id="cloud-panel" class="card card-quiet hidden">
-        <h2>Online backup</h2>
-        <p id="cloud-status" class="status" role="status"></p>
-        <div class="actions">
-          <button type="button" id="btn-cloud-sync" class="btn secondary btn-sm" disabled>Back up now</button>
-          <button type="button" id="btn-cloud-restore" class="btn secondary btn-sm" disabled>Restore</button>
-        </div>
-      </section>
-
-      <details id="dev-setup" class="dev-setup hidden">
-        <summary>Developer setup</summary>
-        <p class="hint">Redirect URI for your <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify app</a>:</p>
-        <p><code id="redirect-uri-display"></code></p>
-        <label class="field-label" for="client-id">Client ID override</label>
-        <div class="input-row">
-          <input id="client-id" type="text" autocomplete="off" placeholder="Uses config.public.js when empty" />
-          <button type="button" id="btn-save-client" class="btn secondary btn-sm">Save</button>
-        </div>
-      </details>
     </main>
 
     <!-- Compare -->
@@ -166,6 +143,7 @@
             <button type="button" class="preview-btn" id="preview-left">▶ Preview</button>
             <button type="button" class="downvote-btn" id="down-left" title="Not a fan: skip all further comparisons for this song (Shift+1)">👎 Send to bottom</button>
           </div>
+          <a id="apple-left" class="apple-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
         </div>
         <div class="song-column" data-side="right">
           <button type="button" class="song-card" id="card-right">
@@ -180,6 +158,7 @@
             <button type="button" class="preview-btn" id="preview-right">▶ Preview</button>
             <button type="button" class="downvote-btn" id="down-right" title="Not a fan: skip all further comparisons for this song (Shift+2)">👎 Send to bottom</button>
           </div>
+          <a id="apple-right" class="apple-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
         </div>
       </div>
 
@@ -221,10 +200,15 @@
 
       <ol id="ranked-list" class="ranked-list"></ol>
     </main>
+
+    <footer class="site-foot">
+      <a class="apple-badge foot-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
+      <p>Previews and art come from Apple Music. A free fan project, not affiliated with Apple or any artist.</p>
+      <p><a href="privacy.html">Privacy</a> · <a href="https://github.com/emilyjune2011/song-ranker/issues" target="_blank" rel="noopener">Contact</a></p>
+    </footer>
   </div>
-  <script src="config.public.js?v=2"></script>
   <script src="ranker.js?v=2" defer></script>
-  <script src="catalog.js?v=3" defer></script>
-  <script src="app.js?v=55" defer></script>
+  <script src="catalog.js?v=4" defer></script>
+  <script src="app.js?v=56" defer></script>
 </body>
 </html>

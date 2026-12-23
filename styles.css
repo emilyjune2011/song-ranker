@@ -148,38 +148,6 @@ h2 {
   flex-wrap: wrap;
 }
 
-.account {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.85rem;
-}
-
-/* Signed out: nothing to show, so don't leave a gap. */
-.account:not(:has(> :not(.hidden))) {
-  display: none;
-}
-
-.user-display {
-  font-weight: 600;
-  color: var(--text);
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-display::before {
-  content: "";
-  display: inline-block;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--accent);
-  margin-right: 0.4rem;
-  vertical-align: 0.05em;
-}
-
 .select-compact.select-input {
   width: auto;
   min-height: unset;
@@ -566,14 +534,6 @@ select.select-input:focus-visible {
   opacity: 0.75;
 }
 
-.source-hint {
-  margin: 0.85rem 0 0;
-}
-
-.source-hint .btn-link {
-  padding: 0;
-}
-
 .search-results .section-title {
   margin: 1rem 0 0.4rem;
 }
@@ -781,21 +741,6 @@ select.select-input:focus-visible {
   .session-cta {
     display: none;
   }
-}
-
-.dev-setup {
-  margin-top: 1.5rem;
-  font-size: 0.85rem;
-  color: var(--muted);
-}
-
-.dev-setup summary {
-  cursor: pointer;
-}
-
-.dev-setup code {
-  word-break: break-all;
-  color: var(--text);
 }
 
 /* ---------- Compare ---------- */
@@ -1238,4 +1183,71 @@ a.rank-title:hover {
 
 .podium-1 .rank-title {
   font-size: 1.1rem;
+}
+
+/* ---------- Pasted list, Apple badges, footer ---------- */
+
+.paste-box {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+}
+
+.paste-box summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.paste-box textarea {
+  display: block;
+  width: 100%;
+  margin: 0 0 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  resize: vertical;
+}
+
+.paste-box .field-label {
+  margin-top: 0.75rem;
+}
+
+.apple-badge {
+  display: inline-block;
+  align-self: flex-start;
+  line-height: 0;
+}
+
+.apple-badge.invisible {
+  visibility: hidden;
+}
+
+.site-foot {
+  margin-top: 2.5rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.site-foot p {
+  margin: 0.5rem 0 0;
+}
+
+.site-foot a {
+  color: inherit;
+}
+
+#view-compare:not(.hidden) ~ .site-foot .foot-badge {
+  display: none;
+}
+
+.prose {
+  max-width: 38rem;
+}
+
+.prose h2 {
+  margin-top: 1.75rem;
 }

@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
   <title>Shared song ranking</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="A song ranking for you" />
+  <meta property="og:description" content="See the list, then rank the songs yourself." />
+  <meta property="og:image" content="https://emilyjune2011.github.io/song-ranker/preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-180.png" />
+  <link rel="stylesheet" href="fonts.css?v=1" />
   <style>
     :root {
       --bg: #0a0a0d;
@@ -80,7 +89,8 @@
     }
     ol.list {
       margin: 0;
-      padding-left: 1.15rem;
+      padding: 0;
+      list-style: none;
       font-size: 0.92rem;
     }
     ol.list li {
@@ -120,9 +130,6 @@
       display: none !important;
     }
   </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet" />
 </head>
 <body>
   <div class="wrap">
@@ -136,105 +143,8 @@
     </div>
     <p id="vh-err" class="err hidden"></p>
     <p class="foot">Read-only share · created with Song ranker</p>
+    <p class="foot"><a href="./">Make your own ranking</a></p>
   </div>
-  <script>
-    (function () {
-      function decodePayload(s) {
-        if (!s) return null;
-        try {
-          s = s.replace(/-/g, "+").replace(/_/g, "/");
-          while (s.length % 4) s += "=";
-          var bin = atob(s);
-          var bytes = new Uint8Array(bin.length);
-          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          var json = new TextDecoder().decode(bytes);
-          return JSON.parse(json);
-        } catch (e) {
-          return null;
-        }
-      }
-
-      function parseLocation() {
-        var q = new URLSearchParams(window.location.search);
-        var d = q.get("d");
-        if (!d && window.location.hash) {
-          var h = window.location.hash.replace(/^#/, "");
-          if (h.indexOf("d=") === 0) d = h.slice(2);
-        }
-        return d ? decodeURIComponent(d) : null;
-      }
-
-      var data = null;
-      var embedded = document.getElementById("sr-data");
-      if (embedded) {
-        try {
-          data = JSON.parse(embedded.textContent);
-        } catch (e) {}
-      }
-      if (!data) {
-        var raw = parseLocation();
-        data = raw ? decodePayload(raw) : null;
-      }
-
-      var errEl = document.getElementById("vh-err");
-      var card = document.getElementById("vh-card");
-      var titleEl = document.getElementById("vh-title");
-      var subEl = document.getElementById("vh-sub");
-      var metaEl = document.getElementById("vh-meta");
-      var listEl = document.getElementById("vh-list");
-
-      if (!data || data.v !== 1 || !Array.isArray(data.tracks)) {
-        errEl.textContent =
-          "No ranking data in this link. Open a link from Song ranker (Copy link), or use the downloaded HTML file.";
-        errEl.classList.remove("hidden");
-        subEl.textContent = "Nothing to show";
-        return;
-      }
-
-      titleEl.textContent = data.title || "Shared ranking";
-      var dt = data.createdAt ? new Date(data.createdAt) : null;
-      subEl.textContent = dt ? "Shared · " + dt.toLocaleString() : "Shared list";
-
-      metaEl.innerHTML = "";
-      if (data.goal && data.goal !== "full") {
-        var b = document.createElement("span");
-        b.className = "badge";
-        var g = String(data.goal);
-        b.textContent = g.replace(/^top(\d+)$/i, "Top $1").replace(/^top/, "Top ");
-        metaEl.appendChild(b);
-      }
-      var n = document.createElement("span");
-      n.textContent = data.tracks.length + " tracks";
-      metaEl.appendChild(n);
-
-      listEl.innerHTML = "";
-      data.tracks.forEach(function (row) {
-        var li = document.createElement("li");
-        // Share links are untrusted input: only link out to https URLs (blocks javascript: etc.).
-        var href = null;
-        try {
-          var u = new URL(row.url);
-          if (u.protocol === "https:") href = u.href;
-        } catch (e) {}
-        var a = document.createElement(href ? "a" : "span");
-        if (href) {
-          a.href = href;
-          a.target = "_blank";
-          a.rel = "noopener";
-        }
-        a.textContent = row.rank + ". " + row.name;
-        li.appendChild(a);
-        if (row.artists || row.album) {
-          var sub = document.createElement("span");
-          sub.className = "sub";
-          sub.textContent = [row.artists, row.album].filter(Boolean).join(" · ");
-          li.appendChild(sub);
-        }
-        listEl.appendChild(li);
-      });
-
-      card.classList.remove("hidden");
-    })();
-  </script>
+  <script src="viewer.js?v=1"></script>
 </body>
 </html>
