@@ -37,61 +37,51 @@
   }
 
   var errEl = document.getElementById("vh-err");
-  var card = document.getElementById("vh-card");
   var titleEl = document.getElementById("vh-title");
   var subEl = document.getElementById("vh-sub");
-  var metaEl = document.getElementById("vh-meta");
   var listEl = document.getElementById("vh-list");
 
   if (!data || data.v !== 1 || !Array.isArray(data.tracks)) {
     errEl.textContent =
-      "No ranking data in this link. Open a link from Song ranker (Copy link), or use the downloaded HTML file.";
+      "No ranking data in this link. Open a link from Playing Favorites (Copy link), or use the downloaded HTML file.";
     errEl.classList.remove("hidden");
-    subEl.textContent = "Nothing to show";
     return;
   }
 
   titleEl.textContent = data.title || "Shared ranking";
-  var dt = data.createdAt ? new Date(data.createdAt) : null;
-  subEl.textContent = dt ? "Shared · " + dt.toLocaleString() : "Shared list";
+  var top = /^top(\d+)$/i.exec(String(data.goal || ""));
+  var n = data.tracks.length;
+  var date = data.createdAt ? new Date(data.createdAt) : null;
+  var parts = [top ? "Top " + top[1] : n + (n === 1 ? " song" : " songs")];
+  if (date && !isNaN(date)) parts.push("ranked " + date.toLocaleDateString(undefined, { dateStyle: "medium" }));
+  subEl.textContent = parts.join(" · ");
 
-  metaEl.innerHTML = "";
-  if (data.goal && data.goal !== "full") {
-    var b = document.createElement("span");
-    b.className = "badge";
-    var g = String(data.goal);
-    b.textContent = g.replace(/^top(\d+)$/i, "Top $1").replace(/^top/, "Top ");
-    metaEl.appendChild(b);
+  function add(parent, tag, className, text) {
+    var node = document.createElement(tag);
+    node.className = className;
+    if (text != null) node.textContent = text;
+    parent.appendChild(node);
+    return node;
   }
-  var n = document.createElement("span");
-  n.textContent = data.tracks.length + " tracks";
-  metaEl.appendChild(n);
 
-  listEl.innerHTML = "";
-  data.tracks.forEach(function (row) {
-    var li = document.createElement("li");
+  data.tracks.forEach(function (row, i) {
+    if (!row) return;
+    var li = add(listEl, "li", "ranked-item" + (i < 3 ? " podium podium-" + (i + 1) : ""));
+    add(li, "span", "rank-num", String(row.rank));
+    var text = add(li, "span", "rank-text");
     // Share links are untrusted input: only link out to https URLs (blocks javascript: etc.).
     var href = null;
     try {
       var u = new URL(row.url);
       if (u.protocol === "https:") href = u.href;
     } catch (e) {}
-    var a = document.createElement(href ? "a" : "span");
+    var title = add(text, href ? "a" : "span", "rank-title", row.name);
     if (href) {
-      a.href = href;
-      a.target = "_blank";
-      a.rel = "noopener";
+      title.href = href;
+      title.target = "_blank";
+      title.rel = "noopener";
     }
-    a.textContent = row.rank + ". " + row.name;
-    li.appendChild(a);
-    if (row.artists || row.album) {
-      var sub = document.createElement("span");
-      sub.className = "sub";
-      sub.textContent = [row.artists, row.album].filter(Boolean).join(" · ");
-      li.appendChild(sub);
-    }
-    listEl.appendChild(li);
+    var sub = [row.artists, row.album].filter(Boolean).join(" · ");
+    if (sub) add(text, "span", "rank-meta", sub);
   });
-
-  card.classList.remove("hidden");
 })();

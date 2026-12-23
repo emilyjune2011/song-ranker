@@ -1,5 +1,5 @@
 /**
- * Song ranker: pairwise ranking (see ranker.js) of songs from Apple's catalog (see catalog.js).
+ * Playing Favorites: pairwise ranking (see ranker.js) of songs from Apple's catalog (see catalog.js).
  */
 
 const { Ranker, createSession, estimateComparisons } = window.SongRanker;
@@ -12,16 +12,16 @@ const LS_THEME = "song_ranker_theme";
 /** Pre-v2 in-progress keys, migrated into LS_SESSIONS on startup. */
 const LS_LEGACY_AUTOSAVE = "song_ranker_progress_autosave";
 const LS_LEGACY_NAMED = "song_ranker_progress_named";
-/** Curated quick-start artists: { id (Apple Music artist id), label }. */
+/** Curated quick-start artists: { id (Apple Music artist id), label, photo (photos/*.jpg, see credits.html) }. */
 const RANK_PRESETS = [
-  { id: 159260351, label: "Taylor Swift" },
-  { id: 2715720, label: "Kanye West" },
-  { id: 1419227, label: "Beyoncé" },
-  { id: 368183298, label: "Kendrick Lamar" },
-  { id: 657515, label: "Radiohead" },
-  { id: 1065981054, label: "Billie Eilish" },
-  { id: 1126808565, label: "Bad Bunny" },
-  { id: 136975, label: "The Beatles" },
+  { id: 155814, label: "Prince", photo: "prince" },
+  { id: 1419227, label: "Beyoncé", photo: "beyonce" },
+  { id: 368183298, label: "Kendrick Lamar", photo: "kendrick-lamar" },
+  { id: 158038, label: "Fleetwood Mac", photo: "fleetwood-mac" },
+  { id: 1065981054, label: "Billie Eilish", photo: "billie-eilish" },
+  { id: 2715720, label: "Kanye West", photo: "kanye-west" },
+  { id: 136975, label: "The Beatles", photo: "the-beatles" },
+  { id: 1126808565, label: "Bad Bunny", photo: "bad-bunny" },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -239,7 +239,7 @@ function renderSessionList() {
     const goal = s.state.topN ? `Top ${s.state.topN} of ${s.tracks.length}` : plural(s.tracks.length, "song");
     meta.textContent = `${goal} · ${progress.done} of ~${progress.total} picks`;
     const downCount = (s.state.log.match(/[dx]/g) || []).length;
-    if (downCount) meta.textContent += ` · ${downCount} 👎`;
+    if (downCount) meta.textContent += ` · ${downCount} sent to bottom`;
     const bar = document.createElement("span");
     bar.className = "mini-bar";
     const fill = document.createElement("span");
@@ -725,9 +725,18 @@ function fillAppleBadge(side, track, hidden) {
 }
 
 function fillPreviewButton(side, track) {
+  setPreviewButton(side, track?.preview ? "ready" : track?.noClip ? "none" : "finding");
+}
+
+const PREVIEW_LABELS = { ready: "Preview", playing: "Stop", none: "No preview", finding: "Finding…" };
+
+/** The label is hidden on phones, so it's also set as the button's accessible name. */
+function setPreviewButton(side, state) {
   const btn = $(`preview-${side}`);
-  btn.disabled = !track?.preview;
-  btn.textContent = track?.preview ? "▶ Preview" : track?.noClip ? "No preview" : "Finding preview…";
+  btn.dataset.state = state;
+  btn.disabled = state === "none" || state === "finding";
+  btn.querySelector(".preview-label").textContent = PREVIEW_LABELS[state];
+  btn.setAttribute("aria-label", `${PREVIEW_LABELS[state]}, ${side} song`);
 }
 
 const needsPreview = (t) => !!t && !t.preview && !t.noClip;
@@ -782,7 +791,8 @@ async function findPreviews() {
       }
       if (active?.byId.get(track.id) === track) {
         persistActive();
-        const now = active.ranker.currentPair();
+        // During the pause after a pick, the last pair is still on screen.
+        const now = pickTimer ? null : active.ranker.currentPair();
         for (const side of ["left", "right"]) if (now?.[side] === track.id) fillCard(side, track);
       }
       await rest(1_000, false);
@@ -799,8 +809,14 @@ function fillArt(side, track) {
   const img = $(`art-${side}`);
   const src = track?.image && safeHref(track.image);
   img.classList.toggle("art-empty", !src);
-  if (src) img.src = src;
-  else img.removeAttribute("src");
+  // Clear first, so the last song's cover never sits above this song's title while loading.
+  img.removeAttribute("src");
+  if (src) img.src = largeArt(src);
+}
+
+/** Apple serves its art at any size; saved songs keep the small one. */
+function largeArt(src) {
+  return src.replace(/\/\d+x\d+bb\./, "/600x600bb.");
 }
 
 /** One shared player for preview clips, so two songs never play at once. */
@@ -809,12 +825,13 @@ let previewSide = null;
 
 function stopPreview() {
   previewAudio.pause();
-  if (previewSide) $(`preview-${previewSide}`).textContent = "▶ Preview";
+  if (previewSide) setPreviewButton(previewSide, "ready");
   previewSide = null;
 }
 previewAudio.addEventListener("ended", stopPreview);
 
 function togglePreview(side) {
+  if (pickTimer) return;
   const pair = active?.ranker.currentPair();
   const src = pair && safeHref(active.byId.get(pair[side])?.preview);
   if (!src) return;
@@ -822,7 +839,7 @@ function togglePreview(side) {
   stopPreview();
   if (wasPlaying) return;
   previewSide = side;
-  $(`preview-${side}`).textContent = "❚❚ Stop";
+  setPreviewButton(side, "playing");
   previewAudio.src = src;
   previewAudio.play().catch((e) => {
     if (e.name === "AbortError") return; // another clip was started first
@@ -832,6 +849,7 @@ function togglePreview(side) {
 }
 
 function renderCompare() {
+  endPickMark();
   if (!active) return;
   stopPreview();
   const { ranker } = active;
@@ -852,40 +870,80 @@ function renderCompare() {
   $("btn-skip-pair").classList.toggle("hidden", !ranker.canSkip());
 }
 
+/** How long the picked song stays circled before the next pair. */
+const PICK_PAUSE_MS = 380;
+/** Set while the picked song is circled; other picks wait until the next pair is showing. */
+let pickTimer = null;
+
 function choose(side) {
-  if (!active || active.ranker.isDone()) return;
+  if (!active || pickTimer || active.ranker.isDone()) return;
   const pair = active.ranker.currentPair();
   const winner = active.byId.get(side === "left" ? pair.left : pair.right);
   const loser = active.byId.get(side === "left" ? pair.right : pair.left);
   active.ranker.choose(winner.id);
   setStatus($("compare-status"), active.session.blind ? `You picked “${winner.name}” over “${loser.name}”.` : "");
   persistActive();
-  pulse(side);
-  renderCompare();
+  stopPreview();
+  markPick(side);
+  preloadNextArt();
+  $("btn-undo").disabled = false;
+  pickTimer = setTimeout(renderCompare, PICK_PAUSE_MS);
 }
 
-function pulse(side) {
-  const card = $(`card-${side}`);
-  card.classList.remove("picked");
-  void card.offsetWidth;
-  card.classList.add("picked");
+/** Turns the picked side red and draws a pen circle around its title. */
+function markPick(side) {
+  $(`card-${side}`).closest(".song-column").classList.add("picked");
+  const title = $(`title-${side}`);
+  const w = title.offsetWidth + 28;
+  const h = title.offsetHeight + 17;
+  const at = (x, y) => `${((x * w) / 100).toFixed(1)} ${((y * h) / 100).toFixed(1)}`;
+  const svgNode = (tag, attrs) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const ring = svgNode("svg", { class: "pick-ring", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  ring.appendChild(
+    svgNode("path", {
+      pathLength: 1,
+      d: `M${at(16, 13)}C${at(38, -3)} ${at(88, -4)} ${at(97, 30)}C${at(105, 68)} ${at(74, 99)} ${at(42, 98)}C${at(14, 97)} ${at(-3, 80)} ${at(1, 48)}C${at(4, 16)} ${at(34, 3)} ${at(66, 7)}`,
+    })
+  );
+  title.appendChild(ring);
+}
+
+function endPickMark() {
+  clearTimeout(pickTimer);
+  pickTimer = null;
+  document.querySelectorAll(".song-column.picked").forEach((c) => c.classList.remove("picked"));
+  document.querySelectorAll(".pick-ring").forEach((ring) => ring.remove());
+}
+
+/** Uses the pause after a pick to start loading the next two covers. */
+function preloadNextArt() {
+  const pair = active.ranker.isDone() ? null : active.ranker.currentPair();
+  for (const id of pair ? [pair.left, pair.right] : []) {
+    const track = active.byId.get(id);
+    const src = !isHidden(track) && track?.image && safeHref(track.image);
+    if (src) new Image().src = largeArt(src);
+  }
 }
 
 function skipPair() {
-  if (!active?.ranker.canSkip()) return;
+  if (pickTimer || !active?.ranker.canSkip()) return;
   active.ranker.skip();
   persistActive();
   renderCompare();
 }
 
 function downvote(side) {
-  if (!active || active.ranker.isDone()) return;
+  if (!active || pickTimer || active.ranker.isDone()) return;
   const pair = active.ranker.currentPair();
   const id = side === "left" ? pair.left : pair.right;
   active.ranker.downvote(id);
   persistActive();
   const name = active.byId.get(id)?.name || "Song";
-  setStatus($("compare-status"), `👎 “${name}” sent to the bottom. Press Undo to bring it back.`);
+  setStatus($("compare-status"), `“${name}” sent to the bottom. Press Undo to bring it back.`);
   renderCompare();
 }
 
@@ -898,6 +956,7 @@ function undoPick() {
 }
 
 function leaveCompare() {
+  endPickMark();
   stopPreview();
   persistActive(true);
   active = null;
@@ -961,7 +1020,7 @@ function showResults(entry, statusText, isError = false) {
   const of = entry.sourceTracks?.length;
   $("results-meta").textContent = [
     entry.topN && of ? `Top ${n} of ${of} songs` : plural(n, "song"),
-    entry.tracks.some((t) => t.downvoted) ? `${entry.tracks.filter((t) => t.downvoted).length} 👎` : "",
+    entry.tracks.some((t) => t.downvoted) ? `${entry.tracks.filter((t) => t.downvoted).length} sent to bottom` : "",
     entry.savedAt ? `ranked ${formatDate(entry.savedAt)}` : "",
   ]
     .filter(Boolean)
@@ -981,7 +1040,7 @@ function renderRankedList(ranked) {
       dividerShown = true;
       const div = document.createElement("li");
       div.className = "ranked-divider";
-      div.textContent = "Sent to the bottom 👎";
+      div.textContent = "Sent to the bottom";
       ol.appendChild(div);
     }
     const li = document.createElement("li");
@@ -1098,7 +1157,8 @@ async function downloadSharePage() {
     // Albums share art, so fetch each picture once, at a size that suits the list.
     const art = new Map();
     for (const img of list.querySelectorAll("img[src]")) {
-      const small = img.src.replace(/\/\d+x\d+bb\./, "/120x120bb.");
+      const size = img.closest(".podium-1") ? 300 : 120;
+      const small = img.src.replace(/\/\d+x\d+bb\./, `/${size}x${size}bb.`);
       if (!art.has(small)) art.set(small, dataUrl(small));
       img.dataset.small = small;
     }
@@ -1119,11 +1179,11 @@ async function downloadSharePage() {
     add(page.head, "meta", { name: "viewport", content: "width=device-width, initial-scale=1" });
     add(page.head, "style", { textContent: css });
     const app = add(page.body, "div", { className: "app" });
-    const head = add(app, "header", { className: "results-head" });
+    const head = add(app, "header", { className: "results-head saved-head" });
     add(head, "h1", { className: "saved-title", textContent: result.name || "Song ranking" });
     add(head, "p", { className: "hint", textContent: metaText });
     app.appendChild(page.importNode(list, true));
-    add(app, "p", { className: "hint center saved-foot", textContent: "Made with Song ranker" });
+    add(app, "p", { className: "hint center saved-foot", textContent: "Made with Playing Favorites" });
 
     downloadTextFile(`song-ranking-${Date.now()}.html`, `<!DOCTYPE html>\n${root.outerHTML}`, "text/html;charset=utf-8");
     setStatus(el, complete ? "Downloaded. The file works offline." : "Downloaded. Some pictures need an internet connection to show.");
@@ -1260,7 +1320,7 @@ function initTheme() {
 
 function initKeyboard() {
   document.addEventListener("keydown", (e) => {
-    if (!active || $("view-compare").classList.contains("hidden")) return;
+    if (!active || $("view-compare").classList.contains("hidden") || $("shortcuts").open) return;
     const tag = e.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
@@ -1294,7 +1354,12 @@ function wireUi() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn-preset";
-    b.textContent = p.label;
+    const photo = document.createElement("img");
+    photo.src = `photos/${p.photo}.jpg`;
+    photo.alt = "";
+    const name = document.createElement("span");
+    name.textContent = p.label;
+    b.append(photo, name);
     b.addEventListener("click", () => openArtist(p.id));
     presetWrap.appendChild(b);
   }
@@ -1321,6 +1386,8 @@ function wireUi() {
   $("down-right").addEventListener("click", () => downvote("right"));
   $("btn-undo").addEventListener("click", undoPick);
   $("btn-skip-pair").addEventListener("click", skipPair);
+  $("btn-shortcuts").addEventListener("click", () => $("shortcuts").showModal());
+  $("btn-shortcuts-close").addEventListener("click", () => $("shortcuts").close());
   $("btn-back-home-compare").addEventListener("click", leaveCompare);
 
   $("btn-back-home-results").addEventListener("click", () => showView("home"));

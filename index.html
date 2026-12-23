@@ -4,31 +4,33 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Cache-Control" content="no-cache" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Song ranker</title>
+  <title>Playing Favorites</title>
   <meta name="description" content="Rank any artist's songs by picking your favorite of two. Free, no account needed." />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' https://itunes.apple.com https://*.mzstatic.com https://*.scdn.co https://*.spotifycdn.com; img-src 'self' data: https://*.mzstatic.com https://toolbox.marketingtools.apple.com https://*.scdn.co https://*.spotifycdn.com; media-src https://*.itunes.apple.com https://*.mzstatic.com; base-uri 'none'; form-action 'self'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Song ranker" />
+  <meta property="og:title" content="Playing Favorites" />
   <meta property="og:description" content="Pick your favorite of two songs, over and over, and get your ranked list. No account needed." />
-  <meta property="og:image" content="https://emilyjune2011.github.io/song-ranker/preview.png" />
+  <meta property="og:image" content="https://emilyjune2011.github.io/song-ranker/preview.png?v=3" />
   <meta name="twitter:card" content="summary_large_image" />
-  <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="icon-180.png" />
-  <link rel="stylesheet" href="fonts.css?v=1" />
-  <link rel="stylesheet" href="styles.css?v=40" />
+  <link rel="icon" href="icon.svg?v=2" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-180.png?v=2" />
+  <link rel="stylesheet" href="fonts.css?v=2" />
+  <link rel="preload" href="fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="fonts/covered-by-your-grace-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="styles.css?v=41" />
 </head>
 <body>
   <div class="app">
     <header class="header">
       <div class="header-brand">
-        <h1>Song ranker</h1>
-        <p class="tagline">Pick your favorite of two, over and over. Get a clean ranked list.</p>
+        <h1>Playing Favorites</h1>
+        <p class="tagline">Rank any artist’s songs, two at a time.</p>
       </div>
       <div class="header-tools">
         <label class="theme-toggle">
           <span class="visually-hidden">Color theme</span>
-          <select id="theme-select" class="select-input select-compact">
+          <select id="theme-select" class="select-input">
             <option value="dark">Dark</option>
             <option value="light">Light</option>
             <option value="auto">System</option>
@@ -45,8 +47,8 @@
         <ul id="session-list" class="session-list" role="list"></ul>
       </section>
 
-      <section id="new-section" class="card" aria-labelledby="new-heading">
-        <h2 id="new-heading">New ranking</h2>
+      <section id="new-section" class="section" aria-labelledby="new-heading">
+        <h2 id="new-heading" class="section-title">New ranking</h2>
 
         <div id="load-form">
           <label class="field-label" for="source-input">Search for an artist or album</label>
@@ -125,9 +127,10 @@
           <div class="progress-bar"><div id="progress-fill" class="progress-fill"></div></div>
           <p id="progress-text" class="progress-text"></p>
         </div>
+        <button type="button" id="btn-undo" class="btn secondary btn-sm">Undo</button>
       </div>
 
-      <p class="compare-question">Which do you like more?</p>
+      <h2 class="compare-question">Which do you like more?</h2>
 
       <div class="duel">
         <div class="song-column" data-side="left">
@@ -137,11 +140,10 @@
               <span class="song-title" id="title-left"></span>
               <span class="song-meta" id="meta-left"></span>
             </span>
-            <span class="kbd song-key" aria-hidden="true">1</span>
           </button>
           <div class="card-actions">
-            <button type="button" class="preview-btn" id="preview-left">▶ Preview</button>
-            <button type="button" class="downvote-btn" id="down-left" title="Not a fan: skip all further comparisons for this song (Shift+1)">👎 Send to bottom</button>
+            <button type="button" class="preview-btn" id="preview-left"><span class="preview-icon" aria-hidden="true"></span><span class="preview-label">Preview</span></button>
+            <button type="button" class="downvote-btn" id="down-left" title="Not a fan: skip all further comparisons for this song (Shift+1)">Send to bottom</button>
           </div>
           <a id="apple-left" class="apple-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
         </div>
@@ -152,22 +154,19 @@
               <span class="song-title" id="title-right"></span>
               <span class="song-meta" id="meta-right"></span>
             </span>
-            <span class="kbd song-key" aria-hidden="true">2</span>
           </button>
           <div class="card-actions">
-            <button type="button" class="preview-btn" id="preview-right">▶ Preview</button>
-            <button type="button" class="downvote-btn" id="down-right" title="Not a fan: skip all further comparisons for this song (Shift+2)">👎 Send to bottom</button>
+            <button type="button" class="preview-btn" id="preview-right"><span class="preview-icon" aria-hidden="true"></span><span class="preview-label">Preview</span></button>
+            <button type="button" class="downvote-btn" id="down-right" title="Not a fan: skip all further comparisons for this song (Shift+2)">Send to bottom</button>
           </div>
           <a id="apple-right" class="apple-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
         </div>
       </div>
 
       <div class="compare-controls">
-        <button type="button" id="btn-undo" class="btn secondary btn-sm">Undo <span class="kbd">U</span></button>
-        <button type="button" id="btn-skip-pair" class="btn secondary btn-sm">Not sure, ask later <span class="kbd">S</span></button>
+        <button type="button" id="btn-skip-pair" class="btn secondary btn-sm">Not sure, ask later</button>
       </div>
       <p id="compare-status" class="status center" role="status" aria-live="polite"></p>
-      <p class="hint center">Saved after every pick.<span class="kbd-hint"> Use <span class="kbd">1</span>/<span class="kbd">2</span> or arrow keys to choose, <span class="kbd">Q</span>/<span class="kbd">W</span> to preview, <span class="kbd">⇧1</span>/<span class="kbd">⇧2</span> to send one to the bottom.</span></p>
     </main>
 
     <!-- Results -->
@@ -204,11 +203,23 @@
     <footer class="site-foot">
       <a class="apple-badge foot-badge" href="https://music.apple.com/" target="_blank" rel="noopener"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/listen-on-apple-music/badge/en-us" alt="Listen on Apple Music" width="110" height="32" /></a>
       <p>Previews and art come from Apple Music. A free fan project, not affiliated with Apple or any artist.</p>
-      <p><a href="privacy.html">Privacy</a> · <a href="https://github.com/emilyjune2011/song-ranker/issues" target="_blank" rel="noopener">Contact</a></p>
+      <p><span class="shortcuts-item"><button type="button" id="btn-shortcuts" class="btn-link shortcuts-link">Keyboard shortcuts</button> · </span><a href="privacy.html">Privacy</a> · <a href="credits.html">Photo credits</a> · <a href="https://github.com/emilyjune2011/song-ranker/issues" target="_blank" rel="noopener">Contact</a></p>
     </footer>
+
+    <dialog id="shortcuts" class="shortcuts" aria-labelledby="shortcuts-heading">
+      <h2 id="shortcuts-heading" class="section-title">Keyboard shortcuts</h2>
+      <dl>
+        <dt><span class="kbd">1</span> <span class="kbd">2</span></dt><dd>Pick the left or right song (or use ←&nbsp;→)</dd>
+        <dt><span class="kbd">Q</span> <span class="kbd">W</span></dt><dd>Preview the left or right song</dd>
+        <dt><span class="kbd">⇧1</span> <span class="kbd">⇧2</span></dt><dd>Send the left or right song to the bottom</dd>
+        <dt><span class="kbd">S</span></dt><dd>Not sure, ask later</dd>
+        <dt><span class="kbd">U</span></dt><dd>Undo</dd>
+      </dl>
+      <button type="button" id="btn-shortcuts-close" class="btn primary btn-sm">Close</button>
+    </dialog>
   </div>
   <script src="ranker.js?v=2" defer></script>
   <script src="catalog.js?v=4" defer></script>
-  <script src="app.js?v=56" defer></script>
+  <script src="app.js?v=58" defer></script>
 </body>
 </html>
