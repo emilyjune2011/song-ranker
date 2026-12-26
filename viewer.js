@@ -84,4 +84,9 @@
     var sub = [row.artists, row.album].filter(Boolean).join(" · ");
     if (sub) add(text, "span", "rank-meta", sub);
   });
+
+  // A shared top-N list doesn't say which songs missed out, so it has no stats.
+  var stats = top ? null : window.SongStats.compute(data.tracks.filter(Boolean));
+  var podium = listEl.querySelectorAll(".podium");
+  if (stats && podium.length) podium[podium.length - 1].after(window.SongStats.render(stats));
 })();

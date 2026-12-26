@@ -1028,7 +1028,17 @@ function showResults(entry, statusText, isError = false) {
   setStatus($("share-status"), statusText, isError);
   $("export-menu").open = false;
   renderRankedList(entry.tracks);
+  showStats(entry);
   showView("results");
+}
+
+/** Puts the stats after the top three, inside the list, so downloaded pages include them. */
+function showStats(entry) {
+  if (entry.topN && !entry.sourceTracks) return; // older top-N lists don't say which songs missed out
+  const stats = window.SongStats.compute(entry.tracks, entry.topN ? entry.sourceTracks : null);
+  if (!stats) return;
+  const podium = $("ranked-list").querySelectorAll(".podium");
+  podium[podium.length - 1]?.after(window.SongStats.render(stats, artNode));
 }
 
 function renderRankedList(ranked) {
